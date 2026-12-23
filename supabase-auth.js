@@ -11,6 +11,62 @@
   const ALLOWED_ROLES = ['owner', 'moderator', 'pro_shop'];
   const SESSION_STORAGE_KEY = 'bk_capture_session_v1';
   const EXPIRY_BUFFER_SECONDS = 90;
+  const STEP_FILE_ORDER = ['sheet.jpg', 'rear.jpg', 'shaft_a.jpg', 'shaft_b.jpg', 'tip.jpg'];
+  const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|heic)$/i;
+
+  function encodeObjectPath(path) {
+    return String(path || '')
+      .split('/')
+      .filter((seg) => seg.length > 0)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+  }
+
+  function normalizePrefix(prefix) {
+    return String(prefix || '').replace(/^\/+|\/+$/g, '');
+  }
+
+  function isFolderEntry(item) {
+    return Boolean(
+      item &&
+      !item.id &&
+      !item.metadata &&
+      typeof item.name === 'string' &&
+      item.name.length > 0 &&
+      item.name !== '.emptyFolderPlaceholder'
+    );
+  }
+
+  function isFileEntry(item) {
+    return Boolean(
+      item &&
+      (item.id || item.metadata) &&
+      typeof item.name === 'string' &&
+      item.name.length > 0 &&
+      item.name !== '.emptyFolderPlaceholder'
+    );
+  }
+
+  function resolveSignedUrl(signedURL) {
+    if (!signedURL || typeof signedURL !== 'string') return '';
+    if (/^https?:\/\//i.test(signedURL)) return signedURL;
+    if (signedURL.startsWith('/storage/v1/')) return `${SUPABASE_URL}${signedURL}`;
+    return `${SUPABASE_URL}/storage/v1${signedURL.startsWith('/') ? '' : '/'}${signedURL}`;
+  }
+
+  function sortSampleFiles(files) {
+    if (!Array.isArray(files)) return [];
+    return files.slice().sort((a, b) => {
+      const nameA = String((a && a.name) || '');
+      const nameB = String((b && b.name) || '');
+      const idxA = STEP_FILE_ORDER.indexOf(nameA);
+      const idxB = STEP_FILE_ORDER.indexOf(nameB);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return nameA.localeCompare(nameB);
+    });
+  }
 
   /* Pure helper: evaluates role authorization from PostgREST rows. */
   function evaluateAccess(adminRows, roleRows) {
@@ -361,12 +417,35 @@
     }
   }
 
+  async function authRequest(buildRequest) {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+
+    let session = await getValidSession();
+    let res = await buildRequest(session);
+
+    if (res.status === 401 && session.refreshToken) {
+      session = await refreshSession(session.refreshToken);
+      res = await buildRequest(session);
+    }
+
+    if (res.status === 401) {
+      throw createAuthError('UNAUTHENTICATED', 'Session expired. Please sign in again.', 401);
+    }
+    if (res.status === 403) {
+      throw createAuthError('FORBIDDEN', 'Account does not have permission for this action.', 403);
+    }
+
+    return { res, session };
+  }
+
   async function uploadSingleFile(session, objectPath, file) {
     const body = typeof file.data === 'string'
       ? new Blob([file.data], { type: file.type || 'application/json' })
       : file.data;
 
-    return safeFetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${objectPath}`, {
+    return safeFetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${encodeObjectPath(objectPath)}`, {
       method: 'POST',
       headers: {
         apikey: SUPABASE_PUBLISHABLE_KEY,
@@ -422,18 +501,385 @@
     };
   }
 
+  async function listStoragePrefix(prefix = '', options = {}) {
+    const cleanPrefix = normalizePrefix(prefix);
+    const limit = Math.max(1, Math.min(1000, Number(options.limit) || 100));
+    const maxItems = Math.max(limit, Number(options.maxItems) || 1000);
+    const sortBy = options.sortBy || { column: 'name', order: 'desc' };
+    const results = [];
+    let offset = 0;
+
+    while (results.length < maxItems) {
+      const { res } = await authRequest((session) =>
+        safeFetch(`${SUPABASE_URL}/storage/v1/object/list/${SUPABASE_BUCKET}`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            prefix: cleanPrefix,
+            limit,
+            offset,
+            sortBy
+          })
+        })
+      );
+
+      if (!res.ok) {
+        let detail = `Could not list storage (${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.message) detail = errJson.message;
+        } catch {
+          // Keep status message
+        }
+        throw createAuthError('LIST_FAILED', detail, res.status);
+      }
+
+      const batch = await res.json();
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      for (const item of batch) {
+        results.push(item);
+        if (results.length >= maxItems) break;
+      }
+      if (batch.length < limit) break;
+      offset += batch.length;
+    }
+
+    return results;
+  }
+
+  async function createSignedUrls(paths, expiresIn = 3600) {
+    const cleanPaths = Array.isArray(paths)
+      ? Array.from(new Set(paths.filter((p) => typeof p === 'string' && p.length > 0)))
+      : [];
+    if (cleanPaths.length === 0) return {};
+
+    const urlMap = {};
+    const chunkSize = 100;
+
+    for (let i = 0; i < cleanPaths.length; i += chunkSize) {
+      const chunk = cleanPaths.slice(i, i + chunkSize);
+      const { res } = await authRequest((session) =>
+        safeFetch(`${SUPABASE_URL}/storage/v1/object/sign/${SUPABASE_BUCKET}`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            expiresIn,
+            paths: chunk
+          })
+        })
+      );
+
+      if (!res.ok) {
+        let detail = `Could not sign URLs (${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.message) detail = errJson.message;
+        } catch {
+          // Keep status message
+        }
+        throw createAuthError('SIGN_FAILED', detail, res.status);
+      }
+
+      const items = await res.json();
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (item && item.path && !item.error && item.signedURL) {
+            urlMap[item.path] = resolveSignedUrl(item.signedURL);
+          }
+        }
+      }
+    }
+
+    return urlMap;
+  }
+
+  async function fetchStorageBlob(objectPath) {
+    const { res } = await authRequest((session) =>
+      safeFetch(
+        `${SUPABASE_URL}/storage/v1/object/authenticated/${SUPABASE_BUCKET}/${encodeObjectPath(objectPath)}`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`
+          }
+        }
+      )
+    );
+
+    if (!res.ok) {
+      throw createAuthError('DOWNLOAD_FAILED', `Could not download ${objectPath} (${res.status})`, res.status);
+    }
+
+    return await res.blob();
+  }
+
+  async function fetchStorageJson(objectPath) {
+    const { res } = await authRequest((session) =>
+      safeFetch(
+        `${SUPABASE_URL}/storage/v1/object/authenticated/${SUPABASE_BUCKET}/${encodeObjectPath(objectPath)}`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`
+          }
+        }
+      )
+    );
+
+    if (res.status === 404 || res.status === 400) return null;
+    if (!res.ok) return null;
+
+    try {
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
+  async function deleteSampleObjects(paths) {
+    const cleanPaths = Array.isArray(paths)
+      ? Array.from(new Set(paths.filter((p) => typeof p === 'string' && p.length > 0)))
+      : [];
+    if (cleanPaths.length === 0) return { deleted: [] };
+
+    const deleted = [];
+    const chunkSize = 100;
+
+    for (let i = 0; i < cleanPaths.length; i += chunkSize) {
+      const chunk = cleanPaths.slice(i, i + chunkSize);
+      const { res } = await authRequest((session) =>
+        safeFetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}`, {
+          method: 'DELETE',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ prefixes: chunk })
+        })
+      );
+
+      if (!res.ok) {
+        let detail = `Delete failed (${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.message) detail = errJson.message;
+        } catch {
+          // Keep status message
+        }
+        throw createAuthError('DELETE_FAILED', detail, res.status);
+      }
+
+      for (const p of chunk) deleted.push(p);
+    }
+
+    return { deleted };
+  }
+
+  async function deleteSampleFolder(userId, sampleId, fallbackPaths = []) {
+    const folderPrefix = normalizePrefix(`${userId}/${sampleId}`);
+    const discovered = [];
+    try {
+      const entries = await listStoragePrefix(folderPrefix);
+      for (const item of entries) {
+        if (isFileEntry(item)) {
+          discovered.push(`${folderPrefix}/${item.name}`);
+        }
+      }
+    } catch (err) {
+      if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN' || err.code === 'OFFLINE')) {
+        throw err;
+      }
+    }
+
+    const allPaths = Array.from(new Set([...discovered, ...(Array.isArray(fallbackPaths) ? fallbackPaths : [])]));
+    return deleteSampleObjects(allPaths);
+  }
+
+  async function runWithConcurrency(items, limit, worker) {
+    const list = Array.isArray(items) ? items : [];
+    const results = new Array(list.length);
+    const maxWorkers = Math.max(1, Math.min(limit || 5, list.length || 1));
+    let nextIndex = 0;
+
+    async function runWorker() {
+      while (nextIndex < list.length) {
+        const idx = nextIndex++;
+        results[idx] = await worker(list[idx], idx);
+      }
+    }
+
+    const workers = [];
+    for (let i = 0; i < maxWorkers; i++) {
+      workers.push(runWorker());
+    }
+    await Promise.all(workers);
+    return results;
+  }
+
+  async function listCapturedSamples() {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+
+    const session = await getValidSession();
+    const role = session.access && session.access.role ? session.access.role : 'pro_shop';
+    const isTeamScope = role === 'owner' || role === 'moderator';
+
+    let userFolders = [];
+    if (isTeamScope) {
+      const rootEntries = await listStoragePrefix('');
+      userFolders = rootEntries.filter(isFolderEntry).map((item) => item.name);
+    } else {
+      userFolders = [session.user.id];
+    }
+
+    const sampleRefsNested = await runWithConcurrency(userFolders, 4, async (userId) => {
+      const entries = await listStoragePrefix(userId);
+      return entries
+        .filter(isFolderEntry)
+        .map((item) => ({ userId, sampleId: item.name }));
+    });
+    const sampleRefs = sampleRefsNested.flat();
+
+    const loadedSamples = await runWithConcurrency(sampleRefs, 6, async (ref) => {
+      const prefix = `${ref.userId}/${ref.sampleId}`;
+      const entries = await listStoragePrefix(prefix);
+      const fileEntries = entries.filter(isFileEntry);
+      if (fileEntries.length === 0) return null;
+
+      const files = fileEntries.map((item) => {
+        const name = item.name;
+        const size = Number((item.metadata && (item.metadata.size || item.metadata.contentLength)) || 0);
+        const mimetype = (item.metadata && item.metadata.mimetype) || '';
+        return {
+          name,
+          path: `${prefix}/${name}`,
+          size: Number.isFinite(size) ? size : 0,
+          mimetype,
+          createdAt: item.created_at || null,
+          updatedAt: item.updated_at || null,
+          isImage: IMAGE_EXT_RE.test(name)
+        };
+      });
+
+      const imageFiles = sortSampleFiles(files.filter((f) => f.isImage));
+      const thumbnailFile = imageFiles[0] || null;
+      const manifestFile = files.find((f) => f.name === 'manifest.json') || null;
+
+      let manifest = null;
+      if (manifestFile) {
+        try {
+          manifest = await fetchStorageJson(manifestFile.path);
+        } catch {
+          manifest = null;
+        }
+      }
+
+      let latestFileTs = 0;
+      let latestFileIso = null;
+      for (const f of files) {
+        const iso = f.updatedAt || f.createdAt;
+        if (iso) {
+          const parsed = Date.parse(iso);
+          if (Number.isFinite(parsed) && parsed > latestFileTs) {
+            latestFileTs = parsed;
+            latestFileIso = iso;
+          }
+        }
+      }
+
+      const timestamp = (manifest && typeof manifest.capturedAt === 'string' && manifest.capturedAt)
+        ? manifest.capturedAt
+        : latestFileIso;
+      const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+
+      return {
+        key: prefix,
+        userId: ref.userId,
+        sampleId: ref.sampleId,
+        files,
+        imageFiles,
+        photoCount: imageFiles.length,
+        hasManifest: Boolean(manifestFile),
+        manifest,
+        timestamp,
+        totalBytes,
+        thumbnailPath: thumbnailFile ? thumbnailFile.path : null,
+        thumbnailUrl: null
+      };
+    });
+
+    const samples = loadedSamples.filter(Boolean);
+    const thumbPaths = samples.map((s) => s.thumbnailPath).filter(Boolean);
+    if (thumbPaths.length > 0) {
+      try {
+        const signedMap = await createSignedUrls(thumbPaths, 3600);
+        for (const s of samples) {
+          if (s.thumbnailPath && signedMap[s.thumbnailPath]) {
+            s.thumbnailUrl = signedMap[s.thumbnailPath];
+          }
+        }
+      } catch (err) {
+        if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
+          throw err;
+        }
+        // Gracefully render cards without thumbnails if signing fails
+      }
+    }
+
+    samples.sort((a, b) => {
+      const ta = a.timestamp ? Date.parse(a.timestamp) : 0;
+      const tb = b.timestamp ? Date.parse(b.timestamp) : 0;
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
+        return tb - ta;
+      }
+      return String(b.sampleId).localeCompare(String(a.sampleId));
+    });
+
+    return {
+      samples,
+      scope: isTeamScope ? 'team' : 'self',
+      fetchedAt: new Date().toISOString()
+    };
+  }
+
   const api = {
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY,
     SUPABASE_BUCKET,
     ALLOWED_ROLES,
+    STEP_FILE_ORDER,
+    encodeObjectPath,
+    normalizePrefix,
+    isFolderEntry,
+    isFileEntry,
+    resolveSignedUrl,
+    sortSampleFiles,
     evaluateAccess,
     formatRoleBadge,
     signInWithPassword,
     restoreSession,
     getValidSession,
     signOut,
-    uploadSampleFiles
+    uploadSampleFiles,
+    listStoragePrefix,
+    createSignedUrls,
+    fetchStorageBlob,
+    fetchStorageJson,
+    deleteSampleObjects,
+    deleteSampleFolder,
+    listCapturedSamples
   };
 
   if (typeof module !== 'undefined' && module.exports) {

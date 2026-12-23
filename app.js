@@ -56,16 +56,23 @@
 
   /* Pure geometry helper: single source of truth for SVG cutout mask AND canvas crop. */
   function getCutoutRect(step, stageWidth, stageHeight) {
-    const safeTop = Math.min(58, Math.max(46, stageHeight * 0.12));
-    const safeBottom = 14;
+    const isLandscape = stageWidth > stageHeight;
+    const safeTop = stageHeight < 360
+      ? Math.min(42, Math.max(32, stageHeight * 0.13))
+      : Math.min(58, Math.max(46, stageHeight * 0.12));
+    const safeBottom = stageHeight < 360 ? 8 : 14;
     const availW = Math.max(120, stageWidth);
-    const availH = Math.max(80, stageHeight - safeTop - safeBottom);
+    const availH = Math.max(48, stageHeight - safeTop - safeBottom);
 
     const cfg = step.cutout;
+    const effectiveMaxHeightFrac = isLandscape
+      ? Math.min(0.84, cfg.maxHeightFrac * 1.45)
+      : cfg.maxHeightFrac;
+
     let width = availW * cfg.maxWidthFrac;
     let height = width / cfg.aspectRatio;
 
-    const maxH = availH * cfg.maxHeightFrac;
+    const maxH = availH * effectiveMaxHeightFrac;
     if (height > maxH) {
       height = maxH;
       width = height * cfg.aspectRatio;
@@ -162,6 +169,10 @@
     deniedRole: document.getElementById('denied-role'),
     btnDeniedSignout: document.getElementById('btn-denied-signout'),
     appShell: document.getElementById('app-shell'),
+    tabCapture: document.getElementById('tab-capture'),
+    tabCaptures: document.getElementById('tab-captures'),
+    captureView: document.getElementById('capture-view'),
+    capturesView: document.getElementById('captures-view'),
     roleBadge: document.getElementById('role-badge'),
     offlineBadge: document.getElementById('offline-badge'),
     btnSignout: document.getElementById('btn-signout'),
@@ -204,11 +215,14 @@
 
   /* -------------------- App State -------------------- */
   let authState = null; // { user: { id, email }, access: { allowed, role, shopName } }
-  let pendingConfirmAction = null; // 'save' | 'signout' | null
+  let pendingConfirmCallback = null;
+  let activeView = 'capture'; // 'capture' | 'captures'
   let currentIndex = 0;
   let mode = 'camera'; // 'camera' | 'review'
   let stream = null;
   let cameraRequestSeq = 0;
+  let overlaySyncRaf = 0;
+  let overlaySyncTimer = null;
   let isSaving = false;
   let toastTimer = null;
   let slots = createEmptySlots();
@@ -308,6 +322,77 @@
   function updateOfflineBadge() {
     const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
     el.offlineBadge.hidden = !offline;
+    if (window.BKCaptures) {
+      window.BKCaptures.updateOfflineState(offline);
+    }
+  }
+
+  function showConfirmDialog({ title, body, confirmLabel, danger = false, onConfirm }) {
+    pendingConfirmCallback = typeof onConfirm === 'function' ? onConfirm : null;
+    el.confirmTitle.textContent = title;
+    el.confirmBody.textContent = body;
+    el.btnConfirmSave.textContent = confirmLabel || 'Confirm';
+    el.btnConfirmSave.classList.toggle('btn-danger', Boolean(danger));
+    el.btnConfirmSave.classList.toggle('btn-primary', !danger);
+    el.confirmBackdrop.hidden = false;
+  }
+
+  function closeConfirmDialog() {
+    pendingConfirmCallback = null;
+    el.confirmBackdrop.hidden = true;
+  }
+
+  function scheduleOverlaySync() {
+    if (!authState || activeView !== 'capture' || mode !== 'camera') return;
+    if (overlaySyncRaf) cancelAnimationFrame(overlaySyncRaf);
+    overlaySyncRaf = requestAnimationFrame(() => {
+      overlaySyncRaf = 0;
+      renderOverlay();
+    });
+    if (overlaySyncTimer) clearTimeout(overlaySyncTimer);
+    overlaySyncTimer = setTimeout(() => {
+      overlaySyncTimer = null;
+      if (authState && activeView === 'capture' && mode === 'camera') {
+        renderOverlay();
+      }
+    }, 120);
+  }
+
+  function switchView(view) {
+    const nextView = view === 'captures' ? 'captures' : 'capture';
+    activeView = nextView;
+
+    const isCaptures = nextView === 'captures';
+    el.tabCapture.classList.toggle('is-active', !isCaptures);
+    el.tabCapture.setAttribute('aria-selected', String(!isCaptures));
+    el.tabCaptures.classList.toggle('is-active', isCaptures);
+    el.tabCaptures.setAttribute('aria-selected', String(isCaptures));
+
+    el.captureView.hidden = isCaptures;
+    el.capturesView.hidden = !isCaptures;
+    el.appShell.classList.toggle('is-captures-view', isCaptures);
+    el.progressPill.hidden = isCaptures;
+
+    if (isCaptures) {
+      stopCamera();
+      if (window.BKCaptures) window.BKCaptures.onTabOpened();
+    } else {
+      renderUI();
+      scheduleOverlaySync();
+      if (mode === 'camera') startCamera();
+    }
+  }
+
+  async function handleAuthError(err) {
+    stopCamera();
+    const refreshed = await window.BKAuth.restoreSession();
+    if (refreshed && refreshed.status === 'denied') {
+      showDeniedScreen(refreshed.user, refreshed.access);
+    } else {
+      authState = null;
+      showAuthError((err && err.message) ? err.message : 'Please sign in again.');
+      showScreen('auth');
+    }
   }
 
   function showAuthError(message) {
@@ -333,8 +418,7 @@
     el.roleBadge.textContent = window.BKAuth.formatRoleBadge(result.access.role);
     updateOfflineBadge();
     showScreen('app');
-    renderUI();
-    startCamera();
+    switchView('capture');
   }
 
   async function handleSignInSubmit(event) {
@@ -373,8 +457,18 @@
     slots = createEmptySlots();
     currentIndex = 0;
     mode = 'camera';
+    activeView = 'capture';
     authState = null;
-    pendingConfirmAction = null;
+    closeConfirmDialog();
+    el.tabCapture.classList.add('is-active');
+    el.tabCapture.setAttribute('aria-selected', 'true');
+    el.tabCaptures.classList.remove('is-active');
+    el.tabCaptures.setAttribute('aria-selected', 'false');
+    el.captureView.hidden = false;
+    el.capturesView.hidden = true;
+    el.appShell.classList.remove('is-captures-view');
+    el.progressPill.hidden = false;
+    if (window.BKCaptures) window.BKCaptures.reset();
     if (window.BKAuth) {
       await window.BKAuth.signOut();
     }
@@ -385,18 +479,20 @@
   function handleSignOutClick() {
     const stats = getStats();
     if (stats.captured > 0) {
-      pendingConfirmAction = 'signout';
-      el.confirmTitle.textContent = 'Sign out and discard photos?';
-      el.confirmBody.textContent = `You have ${stats.captured} unsaved photo${stats.captured === 1 ? '' : 's'} for this arrow. Sign out anyway?`;
-      el.btnConfirmSave.textContent = 'Sign Out';
-      el.confirmBackdrop.hidden = false;
+      showConfirmDialog({
+        title: 'Sign out and discard photos?',
+        body: `You have ${stats.captured} unsaved photo${stats.captured === 1 ? '' : 's'} for this arrow. Sign out anyway?`,
+        confirmLabel: 'Sign Out',
+        danger: true,
+        onConfirm: () => performSignOut()
+      });
       return;
     }
     performSignOut();
   }
 
   async function startCamera() {
-    if (!authState || mode !== 'camera' || document.hidden) return;
+    if (!authState || activeView !== 'capture' || mode !== 'camera' || document.hidden) return;
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       showCameraFallback(
         'Camera not available',
@@ -424,7 +520,7 @@
       }
     }
 
-    if (requestId !== cameraRequestSeq || document.hidden || mode !== 'camera') {
+    if (requestId !== cameraRequestSeq || document.hidden || activeView !== 'capture' || mode !== 'camera') {
       if (acquired) {
         acquired.getTracks().forEach((t) => {
           try { t.stop(); } catch { /* noop */ }
@@ -1013,6 +1109,7 @@
       const outcome = await uploadSample(sampleId, files);
       isSaving = false;
       if (outcome && outcome.mode === 'supabase') {
+        if (window.BKCaptures) window.BKCaptures.markStale();
         resetForNextArrow(`Uploaded ${sampleId} to cloud — ready for next arrow`);
       } else {
         resetForNextArrow(`Offline — downloaded ${sampleId}.zip`, true);
@@ -1020,15 +1117,7 @@
     } catch (err) {
       isSaving = false;
       if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
-        stopCamera();
-        const refreshed = await window.BKAuth.restoreSession();
-        if (refreshed && refreshed.status === 'denied') {
-          showDeniedScreen(refreshed.user, refreshed.access);
-        } else {
-          authState = null;
-          showAuthError(err.message || 'Please sign in again.');
-          showScreen('auth');
-        }
+        await handleAuthError(err);
         return;
       }
       renderUI();
@@ -1041,11 +1130,13 @@
     if (stats.captured === 0 || isSaving) return;
 
     if (stats.empty > 0) {
-      pendingConfirmAction = 'save';
-      el.confirmTitle.textContent = `Save with ${stats.empty} missing step${stats.empty === 1 ? '' : 's'}?`;
-      el.confirmBody.textContent = `${stats.captured} of ${STEPS.length} photos captured. You can save anyway now or cancel to capture the remaining step${stats.empty === 1 ? '' : 's'}.`;
-      el.btnConfirmSave.textContent = 'Save Anyway';
-      el.confirmBackdrop.hidden = false;
+      showConfirmDialog({
+        title: `Save with ${stats.empty} missing step${stats.empty === 1 ? '' : 's'}?`,
+        body: `${stats.captured} of ${STEPS.length} photos captured. You can save anyway now or cancel to capture the remaining step${stats.empty === 1 ? '' : 's'}.`,
+        confirmLabel: 'Save Anyway',
+        danger: false,
+        onConfirm: () => executeSave()
+      });
       return;
     }
 
@@ -1058,6 +1149,9 @@
     el.btnSignout.addEventListener('click', handleSignOutClick);
     el.btnDeniedSignout.addEventListener('click', performSignOut);
 
+    el.tabCapture.addEventListener('click', () => switchView('capture'));
+    el.tabCaptures.addEventListener('click', () => switchView('captures'));
+
     el.btnShutter.addEventListener('click', handleShutterCapture);
     el.btnGallery.addEventListener('click', () => el.fileInput.click());
     el.btnFallbackUpload.addEventListener('click', () => el.fileInput.click());
@@ -1068,48 +1162,54 @@
     el.btnSave.addEventListener('click', handleSaveClick);
     el.fileInput.addEventListener('change', handleFileSelected);
 
-    el.btnConfirmCancel.addEventListener('click', () => {
-      pendingConfirmAction = null;
-      el.confirmBackdrop.hidden = true;
+    el.btnConfirmCancel.addEventListener('click', closeConfirmDialog);
+    el.confirmBackdrop.addEventListener('click', (event) => {
+      if (event.target === el.confirmBackdrop) closeConfirmDialog();
     });
     el.btnConfirmSave.addEventListener('click', () => {
-      const action = pendingConfirmAction;
-      pendingConfirmAction = null;
-      el.confirmBackdrop.hidden = true;
-      if (action === 'signout') {
-        performSignOut();
-      } else {
-        executeSave();
+      const cb = pendingConfirmCallback;
+      closeConfirmDialog();
+      if (cb) cb();
+    });
+
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (!el.confirmBackdrop.hidden) {
+        closeConfirmDialog();
+        return;
+      }
+      if (window.BKCaptures && window.BKCaptures.handleEscape()) {
+        return;
       }
     });
 
     window.addEventListener('online', updateOfflineBadge);
     window.addEventListener('offline', updateOfflineBadge);
-    window.addEventListener('resize', () => {
-      if (authState && mode === 'camera') renderOverlay();
-    });
-    window.addEventListener('orientationchange', () => setTimeout(() => {
-      if (authState && mode === 'camera') renderOverlay();
-    }, 120));
+    window.addEventListener('resize', scheduleOverlaySync);
+    window.addEventListener('orientationchange', scheduleOverlaySync);
+    if (window.screen && window.screen.orientation && typeof window.screen.orientation.addEventListener === 'function') {
+      window.screen.orientation.addEventListener('change', scheduleOverlaySync);
+    }
+    el.video.addEventListener('loadedmetadata', scheduleOverlaySync);
+    el.video.addEventListener('resize', scheduleOverlaySync);
+
     window.addEventListener('pagehide', stopCamera);
     window.addEventListener('beforeunload', stopCamera);
     window.addEventListener('pageshow', (event) => {
-      if (event.persisted && authState && mode === 'camera' && !document.hidden) {
+      if (event.persisted && authState && activeView === 'capture' && mode === 'camera' && !document.hidden) {
         startCamera();
       }
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         stopCamera();
-      } else if (authState && mode === 'camera') {
+      } else if (authState && activeView === 'capture' && mode === 'camera') {
         startCamera();
       }
     });
 
     if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => {
-        if (authState && mode === 'camera') renderOverlay();
-      });
+      const ro = new ResizeObserver(scheduleOverlaySync);
       ro.observe(el.stage);
     }
   }
@@ -1126,6 +1226,15 @@
 
   async function init() {
     bindEvents();
+    if (window.BKCaptures) {
+      window.BKCaptures.init({
+        getAuthState: () => authState,
+        showToast,
+        showConfirm: showConfirmDialog,
+        handleAuthError,
+        onSwitchToCapture: () => switchView('capture')
+      });
+    }
     registerServiceWorker();
     updateOfflineBadge();
     showScreen('loading');

@@ -94,99 +94,201 @@
       </div>
     </header>
 
-    <!-- 5-Step Horizontal Stepper -->
-    <nav class="stepper" id="stepper" aria-label="Capture steps"></nav>
+    <!-- View Tabs (Capture / Captures) -->
+    <nav class="view-tabs" id="view-tabs" role="tablist" aria-label="App views">
+      <button type="button" class="view-tab is-active" id="tab-capture" role="tab" aria-selected="true" data-view="capture">Capture</button>
+      <button type="button" class="view-tab" id="tab-captures" role="tab" aria-selected="false" data-view="captures">
+        <span>Captures</span>
+        <span class="view-tab-count" id="captures-tab-count" hidden>0</span>
+      </button>
+    </nav>
 
-    <!-- Main Camera / Review Stage -->
-    <main class="stage" id="stage">
-      <!-- Live video viewfinder -->
-      <video id="camera-video" autoplay playsinline muted></video>
+    <!-- Capture View -->
+    <div class="capture-view" id="capture-view">
+      <div class="capture-main">
+        <!-- 5-Step Horizontal Stepper -->
+        <nav class="stepper" id="stepper" aria-label="Capture steps"></nav>
 
-      <!-- Dynamic SVG cutout mask + guide overlay -->
-      <svg id="overlay-svg" class="overlay-svg" aria-hidden="true"></svg>
+        <!-- Main Camera / Review Stage -->
+        <main class="stage" id="stage">
+          <!-- Live video viewfinder -->
+          <video id="camera-video" autoplay playsinline muted></video>
 
-      <!-- Step Hint Pill -->
-      <div class="hint-bar" id="hint-bar">
-        <span class="hint-step-tag" id="hint-step-tag">1. Sheet</span>
-        <span class="hint-text" id="hint-text">Fill frame with spec sheet — cover customer name/phone.</span>
-      </div>
+          <!-- Dynamic SVG cutout mask + guide overlay -->
+          <svg id="overlay-svg" class="overlay-svg" aria-hidden="true"></svg>
 
-      <!-- Camera unavailable fallback state -->
-      <div class="camera-fallback" id="camera-fallback" hidden>
-        <div class="fallback-card">
-          <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/>
-            <line x1="2" y1="2" x2="22" y2="22"/>
-          </svg>
-          <p class="fallback-title" id="fallback-title">Camera unavailable</p>
-          <p class="fallback-detail" id="fallback-detail">Use Gallery / Camera picker below or retry camera access.</p>
-          <div class="fallback-actions">
-            <button type="button" class="btn btn-secondary" id="btn-retry-camera">Retry Camera</button>
-            <button type="button" class="btn btn-primary" id="btn-fallback-upload">Choose Photo</button>
+          <!-- Step Hint Pill -->
+          <div class="hint-bar" id="hint-bar">
+            <span class="hint-step-tag" id="hint-step-tag">1. Sheet</span>
+            <span class="hint-text" id="hint-text">Fill frame with spec sheet — cover customer name/phone.</span>
           </div>
+
+          <!-- Camera unavailable fallback state -->
+          <div class="camera-fallback" id="camera-fallback" hidden>
+            <div class="fallback-card">
+              <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/>
+                <line x1="2" y1="2" x2="22" y2="22"/>
+              </svg>
+              <p class="fallback-title" id="fallback-title">Camera unavailable</p>
+              <p class="fallback-detail" id="fallback-detail">Use Gallery / Camera picker below or retry camera access.</p>
+              <div class="fallback-actions">
+                <button type="button" class="btn btn-secondary" id="btn-retry-camera">Retry Camera</button>
+                <button type="button" class="btn btn-primary" id="btn-fallback-upload">Choose Photo</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Review Preview Layer -->
+          <div class="review-layer" id="review-layer" hidden>
+            <div class="review-frame">
+              <img id="review-img" alt="Captured preview">
+              <div class="review-meta" id="review-meta">0 × 0 px</div>
+            </div>
+          </div>
+
+          <!-- Capture flash effect -->
+          <div class="capture-flash" id="capture-flash" aria-hidden="true"></div>
+        </main>
+      </div>
+
+      <!-- Bottom Controls Dock (Right Rail in Landscape) -->
+      <footer class="dock">
+        <!-- Live Camera Controls -->
+        <div class="controls-row" id="camera-controls">
+          <button type="button" class="side-action" id="btn-gallery" aria-label="Choose photo from gallery">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <path d="m21 15-5-5L5 21"/>
+            </svg>
+            <span>Gallery</span>
+          </button>
+
+          <button type="button" class="shutter-btn" id="btn-shutter" aria-label="Capture photo">
+            <span class="shutter-ring"></span>
+            <span class="shutter-core"></span>
+          </button>
+
+          <button type="button" class="side-action side-action-muted" id="btn-skip" aria-label="Skip current step">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="5 4 15 12 5 20 5 4"/>
+              <line x1="19" y1="5" x2="19" y2="19"/>
+            </svg>
+            <span>Skip</span>
+          </button>
         </div>
-      </div>
 
-      <!-- Review Preview Layer -->
-      <div class="review-layer" id="review-layer" hidden>
-        <div class="review-frame">
-          <img id="review-img" alt="Captured preview">
-          <div class="review-meta" id="review-meta">0 × 0 px</div>
+        <!-- Review Mode Controls -->
+        <div class="controls-row review-controls" id="review-controls" hidden>
+          <button type="button" class="btn btn-retake" id="btn-retake">Retake</button>
+          <button type="button" class="btn btn-primary" id="btn-next">Next →</button>
         </div>
-      </div>
 
-      <!-- Capture flash effect -->
-      <div class="capture-flash" id="capture-flash" aria-hidden="true"></div>
-    </main>
+        <!-- 5-Slot Thumbnail Tray -->
+        <div class="thumb-tray" id="thumb-tray" aria-label="Captured photos"></div>
 
-    <!-- Bottom Controls Dock -->
-    <footer class="dock">
-      <!-- Live Camera Controls -->
-      <div class="controls-row" id="camera-controls">
-        <button type="button" class="side-action" id="btn-gallery" aria-label="Choose photo from gallery">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="3"/>
-            <circle cx="8.5" cy="8.5" r="1.5"/>
-            <path d="m21 15-5-5L5 21"/>
+        <!-- Save & Next Arrow Bar -->
+        <div class="save-bar">
+          <button type="button" class="btn-save" id="btn-save" disabled>
+            <span id="btn-save-label">Save &amp; Next Arrow</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Built-in Captures Dashboard View -->
+    <section class="captures-view" id="captures-view" aria-label="Captures dashboard" hidden>
+      <div class="captures-toolbar">
+        <div class="captures-toolbar-meta">
+          <span class="captures-scope-pill" id="captures-scope-pill">My Uploads</span>
+          <span class="captures-summary" id="captures-summary">0 samples</span>
+        </div>
+        <button type="button" class="btn-refresh" id="btn-captures-refresh" aria-label="Refresh captures">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
           </svg>
-          <span>Gallery</span>
-        </button>
-
-        <button type="button" class="shutter-btn" id="btn-shutter" aria-label="Capture photo">
-          <span class="shutter-ring"></span>
-          <span class="shutter-core"></span>
-        </button>
-
-        <button type="button" class="side-action side-action-muted" id="btn-skip" aria-label="Skip current step">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polygon points="5 4 15 12 5 20 5 4"/>
-            <line x1="19" y1="5" x2="19" y2="19"/>
-          </svg>
-          <span>Skip</span>
+          <span>Refresh</span>
         </button>
       </div>
 
-      <!-- Review Mode Controls -->
-      <div class="controls-row review-controls" id="review-controls" hidden>
-        <button type="button" class="btn btn-retake" id="btn-retake">Retake</button>
-        <button type="button" class="btn btn-primary" id="btn-next">Next →</button>
+      <div class="captures-offline-banner" id="captures-offline-banner" hidden>
+        Offline — showing last loaded samples. Reconnect to refresh, download, or delete.
       </div>
 
-      <!-- 5-Slot Thumbnail Tray -->
-      <div class="thumb-tray" id="thumb-tray" aria-label="Captured photos"></div>
-
-      <!-- Save & Next Arrow Bar -->
-      <div class="save-bar">
-        <button type="button" class="btn-save" id="btn-save" disabled>
-          <span id="btn-save-label">Save &amp; Next Arrow</span>
-        </button>
+      <div class="captures-body" id="captures-body">
+        <div class="captures-state" id="captures-state" hidden></div>
+        <div class="captures-grid" id="captures-grid"></div>
       </div>
-    </footer>
+    </section>
 
     <!-- File Input Fallback (NO capture attribute so OS offers both Library and Camera) -->
     <input id="file-input" type="file" accept="image/*" hidden>
 
-    <!-- Confirmation Sheet (Incomplete Save / Sign Out) -->
+    <!-- Sample Detail Modal -->
+    <div class="sample-modal-backdrop" id="sample-modal" hidden>
+      <div class="sample-modal-sheet" role="dialog" aria-modal="true" aria-labelledby="sample-modal-title">
+        <div class="sample-modal-header">
+          <div class="sample-modal-title-group">
+            <h2 class="sample-modal-title" id="sample-modal-title">SAMPLE-ID</h2>
+            <p class="sample-modal-subtitle" id="sample-modal-subtitle">—</p>
+          </div>
+          <button type="button" class="icon-btn" id="btn-sample-modal-close" aria-label="Close sample details">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btn-sample-download">Download .zip</button>
+          <button type="button" class="btn btn-danger" id="btn-sample-delete">Delete</button>
+        </div>
+
+        <div class="sample-modal-body">
+          <div class="meta-grid" id="sample-modal-meta"></div>
+
+          <div class="modal-section">
+            <h3 class="modal-section-title">Photos</h3>
+            <p class="modal-photos-loading" id="sample-modal-photos-loading" hidden>Loading full-size photos…</p>
+            <div class="modal-photos-grid" id="sample-modal-photos"></div>
+          </div>
+
+          <details class="manifest-details" id="sample-manifest-details" hidden>
+            <summary>manifest.json</summary>
+            <pre class="manifest-pre" id="sample-manifest-pre"></pre>
+          </details>
+        </div>
+      </div>
+    </div>
+
+    <!-- Full-Screen Photo Lightbox -->
+    <div class="lightbox-backdrop" id="photo-lightbox" role="dialog" aria-modal="true" aria-label="Full-size photo viewer" hidden>
+      <div class="lightbox-header">
+        <span class="lightbox-caption" id="lightbox-caption">Photo</span>
+        <div class="lightbox-header-actions">
+          <a class="btn btn-secondary btn-sm" id="lightbox-open-link" target="_blank" rel="noopener">Open</a>
+          <button type="button" class="icon-btn" id="btn-lightbox-close" aria-label="Close photo viewer">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="lightbox-stage">
+        <button type="button" class="lightbox-nav lightbox-prev" id="btn-lightbox-prev" aria-label="Previous photo">‹</button>
+        <img id="lightbox-img" alt="Full-size capture">
+        <button type="button" class="lightbox-nav lightbox-next" id="btn-lightbox-next" aria-label="Next photo">›</button>
+      </div>
+
+      <div class="lightbox-meta" id="lightbox-meta"></div>
+    </div>
+
+    <!-- Confirmation Sheet (Incomplete Save / Sign Out / Delete Sample) -->
     <div class="sheet-backdrop" id="confirm-backdrop" hidden>
       <div class="confirm-sheet" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <h2 class="confirm-title" id="confirm-title">Save incomplete sample?</h2>
@@ -204,6 +306,7 @@
 
   <script src="./zip.js"></script>
   <script src="./supabase-auth.js"></script>
+  <script src="./captures.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

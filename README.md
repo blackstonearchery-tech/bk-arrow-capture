@@ -5,7 +5,8 @@ Standalone, mobile-first Progressive Web App (PWA) for collecting paired ground-
 - **Pure HTML / CSS / Vanilla JS** — no build step required.
 - **Role-gated login** — uses existing Blackstone Kinetics credentials (email + password only, no self-signup). Access is strictly limited to `owner`, `moderator`, and `pro_shop` roles (verified client-side and enforced server-side by Supabase Storage RLS).
 - **Cloud upload + offline fallback** — uploads directly to private Supabase Storage bucket `arrow-training-raw` under `<user_id>/<sampleId>/` (`sheet.jpg`, `rear.jpg`, `shaft_a.jpg`, `shaft_b.jpg`, `tip.jpg`, `manifest.json`), and automatically falls back to downloading `${sampleId}.zip` if offline or the network is unavailable.
-- **Offline-capable PWA** via `manifest.json` and `sw.js` (`bk-arrow-capture-v3`).
+- **Built-in Captures tab** — browse, preview (via signed URLs), inspect `manifest.json`, download `.zip`, and delete captured samples according to role RLS (`owner`/`moderator` see all team samples; `pro_shop` sees only their own).
+- **Offline-capable PWA** via `manifest.json` and `sw.js` (`bk-arrow-capture-v4`).
 
 ## 5-Step Guided Flow
 1. **Sheet** — Portrait build sheet frame (cover customer name/phone).
