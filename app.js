@@ -1,0 +1,1144 @@
+/* BK Arrow Capture — Standalone Mobile PWA
+ * Uses existing Blackstone Kinetics Supabase Auth (owner, moderator, pro_shop only).
+ * Uploads directly to private bucket `arrow-training-raw` with automatic offline `.zip` fallback.
+ * Pure vanilla JS, no build step required.
+ */
+(function (root) {
+  'use strict';
+
+  const MAX_LONG_EDGE = 1280;
+  const JPEG_QUALITY = 0.85;
+  const SCHEMA_VERSION = 2;
+  const COUNTER_PREFIX = 'bk_capture_counter_';
+
+  const STEPS = [
+    {
+      id: 'sheet',
+      stepLabel: '1. Sheet',
+      trayLabel: 'Sheet',
+      filename: 'sheet.jpg',
+      hint: 'Fill frame with spec sheet — cover customer name/phone.',
+      cutout: { aspectRatio: 0.72, maxWidthFrac: 0.80, maxHeightFrac: 0.74, radius: 14 }
+    },
+    {
+      id: 'rear',
+      stepLabel: '2. Rear',
+      trayLabel: 'Rear',
+      filename: 'rear.jpg',
+      hint: 'Single arrow — fill box with nock, wrap & vanes.',
+      cutout: { aspectRatio: 2.5, maxWidthFrac: 0.90, maxHeightFrac: 0.44, radius: 14 }
+    },
+    {
+      id: 'shaft_a',
+      stepLabel: '3. Shaft A',
+      trayLabel: 'Shaft A',
+      filename: 'shaft_a.jpg',
+      hint: 'Rotate shaft so brand/model text is flat — avoid glare.',
+      cutout: { aspectRatio: 4.4, maxWidthFrac: 0.92, maxHeightFrac: 0.28, radius: 12 }
+    },
+    {
+      id: 'shaft_b',
+      stepLabel: '4. Shaft B',
+      trayLabel: 'Shaft B',
+      filename: 'shaft_b.jpg',
+      hint: 'Rotate shaft 120–180° to show spine & secondary text.',
+      cutout: { aspectRatio: 4.4, maxWidthFrac: 0.92, maxHeightFrac: 0.28, radius: 12 }
+    },
+    {
+      id: 'tip',
+      stepLabel: '5. Tip',
+      trayLabel: 'Tip',
+      filename: 'tip.jpg',
+      hint: 'Capture collar, insert/outsert & point closely.',
+      cutout: { aspectRatio: 2.2, maxWidthFrac: 0.84, maxHeightFrac: 0.44, radius: 14 }
+    }
+  ];
+
+  /* Pure geometry helper: single source of truth for SVG cutout mask AND canvas crop. */
+  function getCutoutRect(step, stageWidth, stageHeight) {
+    const safeTop = Math.min(58, Math.max(46, stageHeight * 0.12));
+    const safeBottom = 14;
+    const availW = Math.max(120, stageWidth);
+    const availH = Math.max(80, stageHeight - safeTop - safeBottom);
+
+    const cfg = step.cutout;
+    let width = availW * cfg.maxWidthFrac;
+    let height = width / cfg.aspectRatio;
+
+    const maxH = availH * cfg.maxHeightFrac;
+    if (height > maxH) {
+      height = maxH;
+      width = height * cfg.aspectRatio;
+    }
+
+    const maxW = availW * cfg.maxWidthFrac;
+    if (width > maxW) {
+      width = maxW;
+      height = width / cfg.aspectRatio;
+    }
+
+    const x = (stageWidth - width) / 2;
+    const y = safeTop + (availH - height) / 2;
+
+    return {
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.max(1, Math.round(width)),
+      height: Math.max(1, Math.round(height)),
+      radius: cfg.radius
+    };
+  }
+
+  /* Pure math helper: maps a cutout rectangle on an object-fit: cover video stage
+   * to source pixel coordinates and target output dimensions (long edge <= maxLongEdge).
+   */
+  function computeCoverCrop(cutout, stageWidth, stageHeight, videoWidth, videoHeight, maxLongEdge = MAX_LONG_EDGE) {
+    const scale = Math.max(stageWidth / videoWidth, stageHeight / videoHeight);
+    const renderedW = videoWidth * scale;
+    const renderedH = videoHeight * scale;
+    const offsetX = (renderedW - stageWidth) / 2;
+    const offsetY = (renderedH - stageHeight) / 2;
+
+    let sx = (cutout.x + offsetX) / scale;
+    let sy = (cutout.y + offsetY) / scale;
+    let sw = cutout.width / scale;
+    let sh = cutout.height / scale;
+
+    // Clamp cleanly to source frame bounds
+    sx = Math.max(0, Math.min(videoWidth - 1, sx));
+    sy = Math.max(0, Math.min(videoHeight - 1, sy));
+    sw = Math.max(1, Math.min(videoWidth - sx, sw));
+    sh = Math.max(1, Math.min(videoHeight - sy, sh));
+
+    const longEdge = Math.max(sw, sh);
+    const outScale = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1;
+    const outW = Math.max(1, Math.round(sw * outScale));
+    const outH = Math.max(1, Math.round(sh * outScale));
+
+    return {
+      sx: Math.round(sx),
+      sy: Math.round(sy),
+      sw: Math.round(sw),
+      sh: Math.round(sh),
+      outW,
+      outH
+    };
+  }
+
+  /* Pure math helper: scales an arbitrary decoded image so long edge <= maxLongEdge. */
+  function computeResizeDimensions(srcWidth, srcHeight, maxLongEdge = MAX_LONG_EDGE) {
+    const longEdge = Math.max(srcWidth, srcHeight);
+    const scale = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1;
+    return {
+      outW: Math.max(1, Math.round(srcWidth * scale)),
+      outH: Math.max(1, Math.round(srcHeight * scale))
+    };
+  }
+
+  /* Export pure helpers for Node verification tests. */
+  const pureApi = { STEPS, MAX_LONG_EDGE, JPEG_QUALITY, getCutoutRect, computeCoverCrop, computeResizeDimensions };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = pureApi;
+  }
+  if (root) {
+    root.BKCaptureCore = pureApi;
+  }
+
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+
+  /* -------------------- DOM References -------------------- */
+  const el = {
+    loadingScreen: document.getElementById('loading-screen'),
+    authScreen: document.getElementById('auth-screen'),
+    authForm: document.getElementById('auth-form'),
+    authEmail: document.getElementById('auth-email'),
+    authPassword: document.getElementById('auth-password'),
+    authError: document.getElementById('auth-error'),
+    btnSignin: document.getElementById('btn-signin'),
+    deniedScreen: document.getElementById('denied-screen'),
+    deniedEmail: document.getElementById('denied-email'),
+    deniedRole: document.getElementById('denied-role'),
+    btnDeniedSignout: document.getElementById('btn-denied-signout'),
+    appShell: document.getElementById('app-shell'),
+    roleBadge: document.getElementById('role-badge'),
+    offlineBadge: document.getElementById('offline-badge'),
+    btnSignout: document.getElementById('btn-signout'),
+    sampleId: document.getElementById('sample-id'),
+    progressPill: document.getElementById('progress-pill'),
+    stepper: document.getElementById('stepper'),
+    stage: document.getElementById('stage'),
+    video: document.getElementById('camera-video'),
+    overlaySvg: document.getElementById('overlay-svg'),
+    hintBar: document.getElementById('hint-bar'),
+    hintStepTag: document.getElementById('hint-step-tag'),
+    hintText: document.getElementById('hint-text'),
+    cameraFallback: document.getElementById('camera-fallback'),
+    fallbackTitle: document.getElementById('fallback-title'),
+    fallbackDetail: document.getElementById('fallback-detail'),
+    btnRetryCamera: document.getElementById('btn-retry-camera'),
+    btnFallbackUpload: document.getElementById('btn-fallback-upload'),
+    reviewLayer: document.getElementById('review-layer'),
+    reviewImg: document.getElementById('review-img'),
+    reviewMeta: document.getElementById('review-meta'),
+    captureFlash: document.getElementById('capture-flash'),
+    cameraControls: document.getElementById('camera-controls'),
+    reviewControls: document.getElementById('review-controls'),
+    btnGallery: document.getElementById('btn-gallery'),
+    btnShutter: document.getElementById('btn-shutter'),
+    btnSkip: document.getElementById('btn-skip'),
+    btnRetake: document.getElementById('btn-retake'),
+    btnNext: document.getElementById('btn-next'),
+    thumbTray: document.getElementById('thumb-tray'),
+    btnSave: document.getElementById('btn-save'),
+    btnSaveLabel: document.getElementById('btn-save-label'),
+    fileInput: document.getElementById('file-input'),
+    confirmBackdrop: document.getElementById('confirm-backdrop'),
+    confirmTitle: document.getElementById('confirm-title'),
+    confirmBody: document.getElementById('confirm-body'),
+    btnConfirmCancel: document.getElementById('btn-confirm-cancel'),
+    btnConfirmSave: document.getElementById('btn-confirm-save'),
+    toast: document.getElementById('toast')
+  };
+
+  /* -------------------- App State -------------------- */
+  let authState = null; // { user: { id, email }, access: { allowed, role, shopName } }
+  let pendingConfirmAction = null; // 'save' | 'signout' | null
+  let currentIndex = 0;
+  let mode = 'camera'; // 'camera' | 'review'
+  let stream = null;
+  let cameraRequestSeq = 0;
+  let isSaving = false;
+  let toastTimer = null;
+  let slots = createEmptySlots();
+
+  function createEmptySlots() {
+    return STEPS.map(() => ({
+      status: 'empty', // 'empty' | 'captured' | 'skipped'
+      blob: null,
+      url: null,
+      width: 0,
+      height: 0,
+      source: null, // 'camera' | 'gallery'
+      capturedAt: null
+    }));
+  }
+
+  /* -------------------- Sample Counter & ID -------------------- */
+  function getTodayKey() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}${m}${d}`;
+  }
+
+  function readDailyCounter() {
+    const key = COUNTER_PREFIX + getTodayKey();
+    try {
+      const val = parseInt(localStorage.getItem(key) || '1', 10);
+      return Number.isFinite(val) && val > 0 ? val : 1;
+    } catch {
+      return 1;
+    }
+  }
+
+  function incrementDailyCounter() {
+    const key = COUNTER_PREFIX + getTodayKey();
+    const next = readDailyCounter() + 1;
+    try {
+      localStorage.setItem(key, String(next));
+    } catch {
+      // Ignore storage quota errors in restricted browsing modes
+    }
+    return next;
+  }
+
+  function getCurrentSampleId() {
+    const dateKey = getTodayKey();
+    const seq = String(readDailyCounter()).padStart(3, '0');
+    return `SHOP-${dateKey}-${seq}`;
+  }
+
+  /* -------------------- Toast -------------------- */
+  function showToast(message, isError = false, duration = 2600) {
+    if (toastTimer) clearTimeout(toastTimer);
+    el.toast.textContent = message;
+    el.toast.classList.toggle('is-error', isError);
+    el.toast.hidden = false;
+    toastTimer = setTimeout(() => {
+      el.toast.hidden = true;
+    }, duration);
+  }
+
+  /* -------------------- Camera Lifecycle -------------------- */
+  function stopCamera() {
+    cameraRequestSeq += 1;
+    if (stream) {
+      stream.getTracks().forEach((track) => {
+        try { track.stop(); } catch { /* noop */ }
+      });
+      stream = null;
+    }
+    if (el.video.srcObject) {
+      el.video.srcObject = null;
+    }
+  }
+
+  function showCameraFallback(title, detail) {
+    el.fallbackTitle.textContent = title;
+    el.fallbackDetail.textContent = detail;
+    el.cameraFallback.hidden = false;
+    el.btnShutter.disabled = true;
+  }
+
+  function hideCameraFallback() {
+    el.cameraFallback.hidden = true;
+    el.btnShutter.disabled = false;
+  }
+
+  function showScreen(screen) {
+    el.loadingScreen.hidden = screen !== 'loading';
+    el.authScreen.hidden = screen !== 'auth';
+    el.deniedScreen.hidden = screen !== 'denied';
+    el.appShell.hidden = screen !== 'app';
+  }
+
+  function updateOfflineBadge() {
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    el.offlineBadge.hidden = !offline;
+  }
+
+  function showAuthError(message) {
+    el.authError.textContent = message;
+    el.authError.hidden = !message;
+  }
+
+  function showDeniedScreen(user, access) {
+    stopCamera();
+    authState = null;
+    el.deniedEmail.textContent = (user && user.email) ? user.email : 'Unknown account';
+    el.deniedRole.textContent = window.BKAuth
+      ? window.BKAuth.formatRoleBadge(access && access.role)
+      : 'RESTRICTED';
+    showScreen('denied');
+  }
+
+  function enterAuthorizedApp(result) {
+    authState = {
+      user: result.user,
+      access: result.access
+    };
+    el.roleBadge.textContent = window.BKAuth.formatRoleBadge(result.access.role);
+    updateOfflineBadge();
+    showScreen('app');
+    renderUI();
+    startCamera();
+  }
+
+  async function handleSignInSubmit(event) {
+    event.preventDefault();
+    showAuthError('');
+
+    const email = el.authEmail.value.trim();
+    const password = el.authPassword.value;
+    if (!email || !password) {
+      showAuthError('Enter both email and password.');
+      return;
+    }
+
+    el.btnSignin.disabled = true;
+    el.btnSignin.textContent = 'Signing In…';
+
+    try {
+      const result = await window.BKAuth.signInWithPassword(email, password);
+      el.authPassword.value = '';
+      if (result.status === 'denied') {
+        showDeniedScreen(result.user, result.access);
+      } else {
+        enterAuthorizedApp(result);
+      }
+    } catch (err) {
+      showAuthError(err && err.message ? err.message : 'Unable to sign in.');
+    } finally {
+      el.btnSignin.disabled = false;
+      el.btnSignin.textContent = 'Sign In';
+    }
+  }
+
+  async function performSignOut() {
+    stopCamera();
+    slots.forEach(revokeSlotUrl);
+    slots = createEmptySlots();
+    currentIndex = 0;
+    mode = 'camera';
+    authState = null;
+    pendingConfirmAction = null;
+    if (window.BKAuth) {
+      await window.BKAuth.signOut();
+    }
+    showAuthError('');
+    showScreen('auth');
+  }
+
+  function handleSignOutClick() {
+    const stats = getStats();
+    if (stats.captured > 0) {
+      pendingConfirmAction = 'signout';
+      el.confirmTitle.textContent = 'Sign out and discard photos?';
+      el.confirmBody.textContent = `You have ${stats.captured} unsaved photo${stats.captured === 1 ? '' : 's'} for this arrow. Sign out anyway?`;
+      el.btnConfirmSave.textContent = 'Sign Out';
+      el.confirmBackdrop.hidden = false;
+      return;
+    }
+    performSignOut();
+  }
+
+  async function startCamera() {
+    if (!authState || mode !== 'camera' || document.hidden) return;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      showCameraFallback(
+        'Camera not available',
+        'Open over HTTPS or use the Gallery / Camera picker below.'
+      );
+      return;
+    }
+
+    stopCamera();
+    const requestId = ++cameraRequestSeq;
+    const constraintsList = [
+      { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+      { video: { facingMode: 'environment' }, audio: false },
+      { video: true, audio: false }
+    ];
+
+    let acquired = null;
+    let lastError = null;
+    for (const constraints of constraintsList) {
+      try {
+        acquired = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (requestId !== cameraRequestSeq || document.hidden || mode !== 'camera') {
+      if (acquired) {
+        acquired.getTracks().forEach((t) => {
+          try { t.stop(); } catch { /* noop */ }
+        });
+      }
+      return;
+    }
+
+    if (!acquired) {
+      const denied = lastError && (lastError.name === 'NotAllowedError' || lastError.name === 'PermissionDeniedError');
+      showCameraFallback(
+        denied ? 'Camera permission denied' : 'Unable to start camera',
+        denied
+          ? 'Allow camera access in browser settings or use Gallery below.'
+          : 'Check that no other app is using the camera, or use Gallery below.'
+      );
+      return;
+    }
+
+    stream = acquired;
+    el.video.srcObject = stream;
+    try {
+      await el.video.play();
+    } catch {
+      // Autoplay policies may resolve on first user gesture
+    }
+    hideCameraFallback();
+  }
+
+  /* -------------------- SVG Cutout Mask & Step Guides -------------------- */
+  function buildStepGuideSvg(stepId, r) {
+    const cx = r.x + r.width / 2;
+    const cy = r.y + r.height / 2;
+    const stroke = 'rgba(57, 255, 20, 0.55)';
+    const strokeSoft = 'rgba(57, 255, 20, 0.34)';
+
+    if (stepId === 'sheet') {
+      const redH = Math.round(r.height * 0.14);
+      const redY = r.y + Math.round(r.height * 0.04);
+      const redX = r.x + Math.round(r.width * 0.06);
+      const redW = Math.round(r.width * 0.88);
+      return `
+        <rect x="${redX}" y="${redY}" width="${redW}" height="${redH}" rx="4"
+              fill="rgba(57,255,20,0.06)" stroke="${strokeSoft}" stroke-width="1.2" stroke-dasharray="5 4"/>
+        <text x="${cx}" y="${redY + redH / 2 + 3.5}" text-anchor="middle"
+              fill="rgba(230,237,243,0.48)" font-size="10" font-family="system-ui, sans-serif" font-weight="600">
+          COVER NAME / PHONE
+        </text>
+        <line x1="${r.x + 14}" y1="${r.y + r.height * 0.32}" x2="${r.x + r.width - 14}" y2="${r.y + r.height * 0.32}" stroke="${strokeSoft}" stroke-width="1" stroke-dasharray="3 5"/>
+        <line x1="${r.x + 14}" y1="${r.y + r.height * 0.56}" x2="${r.x + r.width - 14}" y2="${r.y + r.height * 0.56}" stroke="${strokeSoft}" stroke-width="1" stroke-dasharray="3 5"/>
+        <line x1="${r.x + 14}" y1="${r.y + r.height * 0.80}" x2="${r.x + r.width - 14}" y2="${r.y + r.height * 0.80}" stroke="${strokeSoft}" stroke-width="1" stroke-dasharray="3 5"/>
+      `;
+    }
+
+    if (stepId === 'rear') {
+      const left = r.x + r.width * 0.08;
+      const right = r.x + r.width * 0.92;
+      const shaftHalf = Math.min(8, r.height * 0.085);
+      const nockX = left + r.width * 0.07;
+      const vaneStart = left + r.width * 0.16;
+      const vaneEnd = left + r.width * 0.52;
+      const wrapEnd = left + r.width * 0.68;
+      const vaneH = r.height * 0.28;
+      return `
+        <path d="M ${left} ${cy - shaftHalf * 0.9} L ${nockX} ${cy - shaftHalf} L ${right} ${cy - shaftHalf}
+                 M ${left} ${cy + shaftHalf * 0.9} L ${nockX} ${cy + shaftHalf} L ${right} ${cy + shaftHalf}"
+              fill="none" stroke="${strokeSoft}" stroke-width="1.4" stroke-dasharray="5 4"/>
+        <path d="M ${left + 2} ${cy - shaftHalf * 1.1} L ${left + 2} ${cy + shaftHalf * 1.1}"
+              stroke="${stroke}" stroke-width="1.6"/>
+        <path d="M ${vaneStart} ${cy - shaftHalf} L ${vaneStart + 18} ${cy - shaftHalf - vaneH} L ${vaneEnd - 12} ${cy - shaftHalf - vaneH * 0.85} L ${vaneEnd} ${cy - shaftHalf}"
+              fill="rgba(57,255,20,0.06)" stroke="${stroke}" stroke-width="1.3" stroke-dasharray="4 3"/>
+        <path d="M ${vaneStart} ${cy + shaftHalf} L ${vaneStart + 18} ${cy + shaftHalf + vaneH} L ${vaneEnd - 12} ${cy + shaftHalf + vaneH * 0.85} L ${vaneEnd} ${cy + shaftHalf}"
+              fill="rgba(57,255,20,0.06)" stroke="${stroke}" stroke-width="1.3" stroke-dasharray="4 3"/>
+        <line x1="${wrapEnd}" y1="${cy - shaftHalf - 4}" x2="${wrapEnd}" y2="${cy + shaftHalf + 4}" stroke="${strokeSoft}" stroke-width="1.2" stroke-dasharray="3 3"/>
+      `;
+    }
+
+    if (stepId === 'shaft_a') {
+      const shaftHalf = Math.min(18, r.height * 0.28);
+      return `
+        <line x1="${r.x + 12}" y1="${cy - shaftHalf}" x2="${r.x + r.width - 12}" y2="${cy - shaftHalf}" stroke="${stroke}" stroke-width="1.2" stroke-dasharray="6 4"/>
+        <line x1="${r.x + 12}" y1="${cy + shaftHalf}" x2="${r.x + r.width - 12}" y2="${cy + shaftHalf}" stroke="${stroke}" stroke-width="1.2" stroke-dasharray="6 4"/>
+        <line x1="${cx}" y1="${r.y + 8}" x2="${cx}" y2="${r.y + r.height - 8}" stroke="${strokeSoft}" stroke-width="1" stroke-dasharray="3 4"/>
+      `;
+    }
+
+    if (stepId === 'shaft_b') {
+      const shaftHalf = Math.min(18, r.height * 0.28);
+      const rotR = Math.min(16, r.height * 0.24);
+      const rotX = r.x + r.width - 28;
+      return `
+        <line x1="${r.x + 12}" y1="${cy - shaftHalf}" x2="${r.x + r.width - 52}" y2="${cy - shaftHalf}" stroke="${stroke}" stroke-width="1.2" stroke-dasharray="6 4"/>
+        <line x1="${r.x + 12}" y1="${cy + shaftHalf}" x2="${r.x + r.width - 52}" y2="${cy + shaftHalf}" stroke="${stroke}" stroke-width="1.2" stroke-dasharray="6 4"/>
+        <path d="M ${rotX - rotR} ${cy} A ${rotR} ${rotR} 0 1 1 ${rotX + rotR * 0.4} ${cy - rotR * 0.9}"
+              fill="none" stroke="${stroke}" stroke-width="1.4" stroke-linecap="round"/>
+        <polyline points="${rotX + rotR * 0.1},${cy - rotR * 1.15} ${rotX + rotR * 0.52},${cy - rotR * 0.85} ${rotX + rotR * 0.18},${cy - rotR * 0.55}"
+                  fill="none" stroke="${stroke}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      `;
+    }
+
+    // stepId === 'tip'
+    const left = r.x + r.width * 0.08;
+    const collarX = r.x + r.width * 0.34;
+    const insertX = r.x + r.width * 0.56;
+    const tipX = r.x + r.width * 0.90;
+    const shaftHalf = Math.min(16, r.height * 0.16);
+    const collarHalf = shaftHalf * 1.28;
+    return `
+      <path d="M ${left} ${cy - shaftHalf} L ${collarX} ${cy - shaftHalf}
+               M ${left} ${cy + shaftHalf} L ${collarX} ${cy + shaftHalf}"
+            fill="none" stroke="${strokeSoft}" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <rect x="${collarX}" y="${cy - collarHalf}" width="${insertX - collarX}" height="${collarHalf * 2}" rx="3"
+            fill="rgba(57,255,20,0.06)" stroke="${stroke}" stroke-width="1.3" stroke-dasharray="4 3"/>
+      <path d="M ${insertX} ${cy - shaftHalf * 1.08} L ${tipX} ${cy} L ${insertX} ${cy + shaftHalf * 1.08} Z"
+            fill="rgba(57,255,20,0.06)" stroke="${stroke}" stroke-width="1.4" stroke-dasharray="5 3"/>
+    `;
+  }
+
+  function renderOverlay() {
+    const rect = el.stage.getBoundingClientRect();
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (w < 10 || h < 10) return;
+
+    const step = STEPS[currentIndex];
+    const r = getCutoutRect(step, w, h);
+    const arm = 18;
+
+    el.overlaySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    el.overlaySvg.innerHTML = `
+      <defs>
+        <mask id="cutout-mask">
+          <rect x="0" y="0" width="${w}" height="${h}" fill="#ffffff"/>
+          <rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" rx="${r.radius}" ry="${r.radius}" fill="#000000"/>
+        </mask>
+      </defs>
+      <rect x="0" y="0" width="${w}" height="${h}" fill="rgba(13, 17, 23, 0.72)" mask="url(#cutout-mask)"/>
+      <rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" rx="${r.radius}" ry="${r.radius}"
+            fill="none" stroke="rgba(57, 255, 20, 0.85)" stroke-width="1.75" stroke-dasharray="8 6"/>
+      ${buildStepGuideSvg(step.id, r)}
+      <path d="M ${r.x} ${r.y + arm} L ${r.x} ${r.y + r.radius} Q ${r.x} ${r.y} ${r.x + r.radius} ${r.y} L ${r.x + arm} ${r.y}
+               M ${r.x + r.width - arm} ${r.y} L ${r.x + r.width - r.radius} ${r.y} Q ${r.x + r.width} ${r.y} ${r.x + r.width} ${r.y + r.radius} L ${r.x + r.width} ${r.y + arm}
+               M ${r.x} ${r.y + r.height - arm} L ${r.x} ${r.y + r.height - r.radius} Q ${r.x} ${r.y + r.height} ${r.x + r.radius} ${r.y + r.height} L ${r.x + arm} ${r.y + r.height}
+               M ${r.x + r.width - arm} ${r.y + r.height} L ${r.x + r.width - r.radius} ${r.y + r.height} Q ${r.x + r.width} ${r.y + r.height} ${r.x + r.width} ${r.y + r.height - r.radius} L ${r.x + r.width} ${r.y + r.height - arm}"
+            fill="none" stroke="#39FF14" stroke-width="2.8" stroke-linecap="round"/>
+    `;
+  }
+
+  /* -------------------- Capture & Image Encoding -------------------- */
+  function triggerFlash() {
+    el.captureFlash.classList.remove('is-flashing');
+    void el.captureFlash.offsetWidth;
+    el.captureFlash.classList.add('is-flashing');
+  }
+
+  function canvasToJpegBlob(canvas) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => (blob ? resolve(blob) : reject(new Error('JPEG encoding failed'))),
+        'image/jpeg',
+        JPEG_QUALITY
+      );
+    });
+  }
+
+  function revokeSlotUrl(slot) {
+    if (slot && slot.url) {
+      URL.revokeObjectURL(slot.url);
+      slot.url = null;
+    }
+  }
+
+  function setCapturedSlot(index, blob, width, height, source) {
+    const slot = slots[index];
+    revokeSlotUrl(slot);
+    slot.status = 'captured';
+    slot.blob = blob;
+    slot.url = URL.createObjectURL(blob);
+    slot.width = width;
+    slot.height = height;
+    slot.source = source;
+    slot.capturedAt = new Date().toISOString();
+  }
+
+  async function handleShutterCapture() {
+    if (mode !== 'camera' || !stream || !el.video.videoWidth || !el.video.videoHeight) {
+      showToast('Camera not ready yet', true);
+      return;
+    }
+
+    const stageRect = el.stage.getBoundingClientRect();
+    const cutout = getCutoutRect(STEPS[currentIndex], stageRect.width, stageRect.height);
+    const crop = computeCoverCrop(
+      cutout,
+      stageRect.width,
+      stageRect.height,
+      el.video.videoWidth,
+      el.video.videoHeight,
+      MAX_LONG_EDGE
+    );
+
+    const canvas = document.createElement('canvas');
+    canvas.width = crop.outW;
+    canvas.height = crop.outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      showToast('Canvas unavailable', true);
+      return;
+    }
+
+    ctx.drawImage(
+      el.video,
+      crop.sx,
+      crop.sy,
+      crop.sw,
+      crop.sh,
+      0,
+      0,
+      crop.outW,
+      crop.outH
+    );
+
+    triggerFlash();
+    try {
+      const blob = await canvasToJpegBlob(canvas);
+      setCapturedSlot(currentIndex, blob, crop.outW, crop.outH, 'camera');
+      mode = 'review';
+      renderUI();
+    } catch {
+      showToast('Could not encode photo', true);
+    }
+  }
+
+  async function decodeImageFile(file) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        return await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        // Fall back to Image element
+      }
+    }
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Failed to decode image'));
+      };
+      img.src = url;
+    });
+  }
+
+  async function handleFileSelected(event) {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+
+    try {
+      const drawable = await decodeImageFile(file);
+      const srcW = drawable.width || drawable.naturalWidth;
+      const srcH = drawable.height || drawable.naturalHeight;
+      const { outW, outH } = computeResizeDimensions(srcW, srcH, MAX_LONG_EDGE);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(drawable, 0, 0, outW, outH);
+
+      if (typeof drawable.close === 'function') {
+        drawable.close();
+      }
+
+      const blob = await canvasToJpegBlob(canvas);
+      setCapturedSlot(currentIndex, blob, outW, outH, 'gallery');
+      mode = 'review';
+      renderUI();
+    } catch {
+      showToast('Could not load selected image', true);
+    }
+  }
+
+  /* -------------------- Navigation & UI Rendering -------------------- */
+  function findNextUnresolvedIndex(fromIndex) {
+    for (let offset = 1; offset <= STEPS.length; offset++) {
+      const idx = (fromIndex + offset) % STEPS.length;
+      if (slots[idx].status === 'empty') return idx;
+    }
+    return -1;
+  }
+
+  function goToStep(index) {
+    currentIndex = Math.max(0, Math.min(STEPS.length - 1, index));
+    if (slots[currentIndex].status === 'captured') {
+      mode = 'review';
+    } else {
+      mode = 'camera';
+      if (!stream) startCamera();
+    }
+    renderUI();
+  }
+
+  function handleRetake() {
+    mode = 'camera';
+    renderUI();
+    if (!stream) startCamera();
+  }
+
+  function handleSkip() {
+    const slot = slots[currentIndex];
+    if (slot.status !== 'captured') {
+      slot.status = 'skipped';
+    }
+    const nextIdx = findNextUnresolvedIndex(currentIndex);
+    if (nextIdx !== -1) {
+      goToStep(nextIdx);
+    } else {
+      renderUI();
+      showToast('All steps reviewed — ready to save');
+    }
+  }
+
+  function handleNext() {
+    const nextIdx = findNextUnresolvedIndex(currentIndex);
+    if (nextIdx !== -1) {
+      goToStep(nextIdx);
+      return;
+    }
+    const seqIdx = currentIndex + 1;
+    if (seqIdx < STEPS.length) {
+      goToStep(seqIdx);
+    } else {
+      showToast('All 5 steps captured — tap Save & Next Arrow');
+    }
+  }
+
+  function getStats() {
+    let captured = 0;
+    let skipped = 0;
+    let empty = 0;
+    for (const s of slots) {
+      if (s.status === 'captured') captured++;
+      else if (s.status === 'skipped') skipped++;
+      else empty++;
+    }
+    return { captured, skipped, empty, resolved: captured + skipped };
+  }
+
+  function renderStepper() {
+    const frag = document.createDocumentFragment();
+    STEPS.forEach((step, idx) => {
+      const slot = slots[idx];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'step-chip';
+      if (idx === currentIndex) btn.classList.add('is-active');
+      if (slot.status === 'captured') btn.classList.add('is-captured');
+      if (slot.status === 'skipped') btn.classList.add('is-skipped');
+      btn.setAttribute('aria-current', idx === currentIndex ? 'step' : 'false');
+      btn.textContent = step.stepLabel;
+      btn.addEventListener('click', () => goToStep(idx));
+      frag.appendChild(btn);
+
+      if (idx < STEPS.length - 1) {
+        const arrow = document.createElement('span');
+        arrow.className = 'step-arrow';
+        arrow.setAttribute('aria-hidden', 'true');
+        arrow.textContent = '→';
+        frag.appendChild(arrow);
+      }
+    });
+    el.stepper.innerHTML = '';
+    el.stepper.appendChild(frag);
+  }
+
+  function renderThumbTray() {
+    const frag = document.createDocumentFragment();
+    STEPS.forEach((step, idx) => {
+      const slot = slots[idx];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'thumb-slot';
+      if (idx === currentIndex) btn.classList.add('is-active');
+      if (slot.status === 'captured') btn.classList.add('is-captured');
+      if (slot.status === 'skipped') btn.classList.add('is-skipped');
+      btn.setAttribute('aria-label', `${step.stepLabel} (${slot.status})`);
+
+      if (slot.status === 'captured' && slot.url) {
+        const img = document.createElement('img');
+        img.src = slot.url;
+        img.alt = step.trayLabel;
+        btn.appendChild(img);
+
+        const badge = document.createElement('span');
+        badge.className = 'thumb-badge';
+        badge.textContent = '✓';
+        btn.appendChild(badge);
+      } else if (slot.status === 'skipped') {
+        const badge = document.createElement('span');
+        badge.className = 'thumb-badge is-skipped';
+        badge.textContent = '–';
+        btn.appendChild(badge);
+      }
+
+      const label = document.createElement('span');
+      label.className = 'thumb-label';
+      label.textContent = step.trayLabel;
+      btn.appendChild(label);
+
+      btn.addEventListener('click', () => goToStep(idx));
+      frag.appendChild(btn);
+    });
+    el.thumbTray.innerHTML = '';
+    el.thumbTray.appendChild(frag);
+  }
+
+  function renderSaveButton(stats) {
+    el.btnSave.classList.remove('is-ready', 'is-partial');
+    if (isSaving) {
+      el.btnSave.disabled = true;
+      el.btnSaveLabel.textContent = 'Packaging Sample…';
+      return;
+    }
+
+    if (stats.captured === 0) {
+      el.btnSave.disabled = true;
+      el.btnSaveLabel.textContent = 'Save & Next Arrow';
+      return;
+    }
+
+    el.btnSave.disabled = false;
+    if (stats.captured === STEPS.length) {
+      el.btnSave.classList.add('is-ready');
+      el.btnSaveLabel.textContent = 'Save & Next Arrow (5/5)';
+    } else if (stats.resolved === STEPS.length) {
+      el.btnSave.classList.add('is-ready');
+      el.btnSaveLabel.textContent = `Save & Next Arrow (${stats.captured}/5)`;
+    } else {
+      el.btnSave.classList.add('is-partial');
+      el.btnSaveLabel.textContent = `Save & Next Arrow (${stats.captured}/5)`;
+    }
+  }
+
+  function renderUI() {
+    const step = STEPS[currentIndex];
+    const slot = slots[currentIndex];
+    const stats = getStats();
+
+    el.sampleId.textContent = getCurrentSampleId();
+    el.progressPill.textContent = `${stats.captured} / ${STEPS.length}`;
+    el.progressPill.classList.toggle('is-complete', stats.captured === STEPS.length);
+
+    el.hintStepTag.textContent = step.stepLabel;
+    el.hintText.textContent = step.hint;
+
+    const showingReview = mode === 'review' && slot.status === 'captured' && !!slot.url;
+    el.reviewLayer.hidden = !showingReview;
+    el.cameraControls.hidden = showingReview;
+    el.reviewControls.hidden = !showingReview;
+    el.overlaySvg.style.visibility = showingReview ? 'hidden' : 'visible';
+
+    if (showingReview) {
+      el.reviewImg.src = slot.url;
+      el.reviewMeta.textContent = `${slot.width} × ${slot.height} px`;
+    } else {
+      renderOverlay();
+    }
+
+    renderStepper();
+    renderThumbTray();
+    renderSaveButton(stats);
+  }
+
+  /* -------------------- Packaging & Upload Adapter -------------------- */
+  function buildManifest(sampleId, capturedAt) {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      sampleId,
+      capturedAt,
+      uploadedBy: authState ? {
+        userId: authState.user.id,
+        role: authState.access.role,
+        shopName: authState.access.shopName || ''
+      } : null,
+      zones: STEPS.map((step, idx) => {
+        const slot = slots[idx];
+        if (slot.status === 'captured' && slot.blob) {
+          return {
+            step: step.id,
+            filename: step.filename,
+            status: 'captured',
+            width: slot.width,
+            height: slot.height,
+            bytes: slot.blob.size,
+            source: slot.source,
+            capturedAt: slot.capturedAt
+          };
+        }
+        return {
+          step: step.id,
+          filename: step.filename,
+          status: slot.status === 'skipped' ? 'skipped' : 'missing'
+        };
+      })
+    };
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  async function downloadZipFallback(sampleId, files) {
+    if (!window.BKZip || typeof window.BKZip.createZipBlob !== 'function') {
+      throw new Error('ZIP library not loaded');
+    }
+    const zipBlob = await window.BKZip.createZipBlob(files);
+    triggerBlobDownload(zipBlob, `${sampleId}.zip`);
+    return { mode: 'zip', filename: `${sampleId}.zip`, bytes: zipBlob.size };
+  }
+
+  /**
+   * Uploads completed sample files to private Supabase Storage bucket `arrow-training-raw`.
+   * Automatically falls back to local `.zip` download when offline or network is unavailable.
+   */
+  async function uploadSample(sampleId, files) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return downloadZipFallback(sampleId, files);
+    }
+
+    try {
+      return await window.BKAuth.uploadSampleFiles(sampleId, files);
+    } catch (err) {
+      if (err && (err.code === 'OFFLINE' || err.code === 'NETWORK')) {
+        return downloadZipFallback(sampleId, files);
+      }
+      throw err;
+    }
+  }
+
+  function resetForNextArrow(toastMessage, isWarning = false) {
+    slots.forEach(revokeSlotUrl);
+    slots = createEmptySlots();
+    currentIndex = 0;
+    mode = 'camera';
+    incrementDailyCounter();
+    renderUI();
+    if (!stream) startCamera();
+    showToast(toastMessage, isWarning);
+  }
+
+  async function executeSave() {
+    if (isSaving) return;
+    isSaving = true;
+    renderSaveButton(getStats());
+
+    const sampleId = getCurrentSampleId();
+    const capturedAt = new Date().toISOString();
+    const files = [];
+
+    STEPS.forEach((step, idx) => {
+      const slot = slots[idx];
+      if (slot.status === 'captured' && slot.blob) {
+        files.push({ name: step.filename, type: 'image/jpeg', data: slot.blob });
+      }
+    });
+
+    const manifest = buildManifest(sampleId, capturedAt);
+    files.push({
+      name: 'manifest.json',
+      type: 'application/json',
+      data: JSON.stringify(manifest, null, 2)
+    });
+
+    try {
+      const outcome = await uploadSample(sampleId, files);
+      isSaving = false;
+      if (outcome && outcome.mode === 'supabase') {
+        resetForNextArrow(`Uploaded ${sampleId} to cloud — ready for next arrow`);
+      } else {
+        resetForNextArrow(`Offline — downloaded ${sampleId}.zip`, true);
+      }
+    } catch (err) {
+      isSaving = false;
+      if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
+        stopCamera();
+        const refreshed = await window.BKAuth.restoreSession();
+        if (refreshed && refreshed.status === 'denied') {
+          showDeniedScreen(refreshed.user, refreshed.access);
+        } else {
+          authState = null;
+          showAuthError(err.message || 'Please sign in again.');
+          showScreen('auth');
+        }
+        return;
+      }
+      renderUI();
+      showToast(err && err.message ? err.message : 'Save failed', true, 3600);
+    }
+  }
+
+  function handleSaveClick() {
+    const stats = getStats();
+    if (stats.captured === 0 || isSaving) return;
+
+    if (stats.empty > 0) {
+      pendingConfirmAction = 'save';
+      el.confirmTitle.textContent = `Save with ${stats.empty} missing step${stats.empty === 1 ? '' : 's'}?`;
+      el.confirmBody.textContent = `${stats.captured} of ${STEPS.length} photos captured. You can save anyway now or cancel to capture the remaining step${stats.empty === 1 ? '' : 's'}.`;
+      el.btnConfirmSave.textContent = 'Save Anyway';
+      el.confirmBackdrop.hidden = false;
+      return;
+    }
+
+    executeSave();
+  }
+
+  /* -------------------- Event Wiring -------------------- */
+  function bindEvents() {
+    el.authForm.addEventListener('submit', handleSignInSubmit);
+    el.btnSignout.addEventListener('click', handleSignOutClick);
+    el.btnDeniedSignout.addEventListener('click', performSignOut);
+
+    el.btnShutter.addEventListener('click', handleShutterCapture);
+    el.btnGallery.addEventListener('click', () => el.fileInput.click());
+    el.btnFallbackUpload.addEventListener('click', () => el.fileInput.click());
+    el.btnRetryCamera.addEventListener('click', () => startCamera());
+    el.btnSkip.addEventListener('click', handleSkip);
+    el.btnRetake.addEventListener('click', handleRetake);
+    el.btnNext.addEventListener('click', handleNext);
+    el.btnSave.addEventListener('click', handleSaveClick);
+    el.fileInput.addEventListener('change', handleFileSelected);
+
+    el.btnConfirmCancel.addEventListener('click', () => {
+      pendingConfirmAction = null;
+      el.confirmBackdrop.hidden = true;
+    });
+    el.btnConfirmSave.addEventListener('click', () => {
+      const action = pendingConfirmAction;
+      pendingConfirmAction = null;
+      el.confirmBackdrop.hidden = true;
+      if (action === 'signout') {
+        performSignOut();
+      } else {
+        executeSave();
+      }
+    });
+
+    window.addEventListener('online', updateOfflineBadge);
+    window.addEventListener('offline', updateOfflineBadge);
+    window.addEventListener('resize', () => {
+      if (authState && mode === 'camera') renderOverlay();
+    });
+    window.addEventListener('orientationchange', () => setTimeout(() => {
+      if (authState && mode === 'camera') renderOverlay();
+    }, 120));
+    window.addEventListener('pagehide', stopCamera);
+    window.addEventListener('beforeunload', stopCamera);
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted && authState && mode === 'camera' && !document.hidden) {
+        startCamera();
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopCamera();
+      } else if (authState && mode === 'camera') {
+        startCamera();
+      }
+    });
+
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (authState && mode === 'camera') renderOverlay();
+      });
+      ro.observe(el.stage);
+    }
+  }
+
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {
+          // Non-fatal in non-HTTPS local previews
+        });
+      });
+    }
+  }
+
+  async function init() {
+    bindEvents();
+    registerServiceWorker();
+    updateOfflineBadge();
+    showScreen('loading');
+
+    const result = await window.BKAuth.restoreSession();
+    if (result && result.status === 'authorized') {
+      enterAuthorizedApp(result);
+    } else if (result && result.status === 'denied') {
+      showDeniedScreen(result.user, result.access);
+    } else {
+      showScreen('auth');
+    }
+  }
+
+  init();
+})(typeof globalThis !== 'undefined' ? globalThis : this);

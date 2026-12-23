@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0D1117">
+  <meta name="background-color" content="#0D1117">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="BK Capture">
+  <title>BK Arrow Capture</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Session Restore Loading Screen -->
+  <section class="gate-screen" id="loading-screen" aria-live="polite">
+    <div class="gate-card gate-card-compact">
+      <img class="brand-logo brand-logo-lg" src="./logo-mark.png" alt="BK Arrow Capture" width="92" height="92" decoding="async">
+      <p class="gate-loading-text">Checking access…</p>
+    </div>
+  </section>
+
+  <!-- Login Screen (Email + Password Only, No Self-Signup) -->
+  <section class="gate-screen" id="auth-screen" hidden>
+    <div class="gate-card">
+      <div class="gate-brand">
+        <img class="brand-logo brand-logo-lg" src="./logo-mark.png" alt="BK Arrow Capture" width="96" height="96" decoding="async">
+        <h1 class="gate-title">BK Arrow Capture</h1>
+        <p class="gate-badge">Owners · Mods · Pro Shops Only</p>
+        <p class="gate-subtitle">Sign in with your Blackstone Kinetics account.</p>
+      </div>
+
+      <form class="auth-form" id="auth-form" novalidate>
+        <div class="field">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@proshop.com" required>
+        </div>
+
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
+        </div>
+
+        <p class="auth-error" id="auth-error" role="alert" hidden></p>
+
+        <button type="submit" class="btn btn-primary btn-block" id="btn-signin">Sign In</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Access Denied Screen -->
+  <section class="gate-screen" id="denied-screen" hidden>
+    <div class="gate-card">
+      <div class="gate-brand">
+        <img class="brand-logo brand-logo-denied" src="./logo-mark.png" alt="BK Arrow Capture" width="76" height="76" decoding="async">
+        <h1 class="gate-title">Access Restricted</h1>
+        <p class="gate-subtitle">BK Arrow Capture is restricted to Owners, Moderators, and Pro Shops.</p>
+      </div>
+      <div class="denied-meta">
+        <span class="denied-email" id="denied-email">—</span>
+        <span class="denied-role" id="denied-role">ARCHER</span>
+      </div>
+      <button type="button" class="btn btn-secondary btn-block" id="btn-denied-signout">Sign Out</button>
+    </div>
+  </section>
+
+  <!-- Main Capture App (hidden until authenticated & authorized) -->
+  <div class="app-shell" id="app-shell" hidden>
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand">
+        <img class="brand-logo brand-logo-sm" src="./logo-mark.png" alt="BK Arrow Capture" width="34" height="34" decoding="async">
+        <div class="brand-text">
+          <span class="brand-title">BK Arrow Capture</span>
+          <span class="brand-sample-id" id="sample-id">SHOP-00000000-001</span>
+        </div>
+      </div>
+      <div class="header-status">
+        <span class="offline-badge" id="offline-badge" hidden>Offline</span>
+        <span class="role-badge" id="role-badge">OWNER</span>
+        <span class="progress-pill" id="progress-pill">0 / 5</span>
+        <button type="button" class="icon-btn" id="btn-signout" aria-label="Sign out" title="Sign out">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+            <polyline points="16 17 21 12 16 7"/>
+            <line x1="21" y1="12" x2="9" y2="12"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 5-Step Horizontal Stepper -->
+    <nav class="stepper" id="stepper" aria-label="Capture steps"></nav>
+
+    <!-- Main Camera / Review Stage -->
+    <main class="stage" id="stage">
+      <!-- Live video viewfinder -->
+      <video id="camera-video" autoplay playsinline muted></video>
+
+      <!-- Dynamic SVG cutout mask + guide overlay -->
+      <svg id="overlay-svg" class="overlay-svg" aria-hidden="true"></svg>
+
+      <!-- Step Hint Pill -->
+      <div class="hint-bar" id="hint-bar">
+        <span class="hint-step-tag" id="hint-step-tag">1. Sheet</span>
+        <span class="hint-text" id="hint-text">Fill frame with spec sheet — cover customer name/phone.</span>
+      </div>
+
+      <!-- Camera unavailable fallback state -->
+      <div class="camera-fallback" id="camera-fallback" hidden>
+        <div class="fallback-card">
+          <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/>
+            <line x1="2" y1="2" x2="22" y2="22"/>
+          </svg>
+          <p class="fallback-title" id="fallback-title">Camera unavailable</p>
+          <p class="fallback-detail" id="fallback-detail">Use Gallery / Camera picker below or retry camera access.</p>
+          <div class="fallback-actions">
+            <button type="button" class="btn btn-secondary" id="btn-retry-camera">Retry Camera</button>
+            <button type="button" class="btn btn-primary" id="btn-fallback-upload">Choose Photo</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Review Preview Layer -->
+      <div class="review-layer" id="review-layer" hidden>
+        <div class="review-frame">
+          <img id="review-img" alt="Captured preview">
+          <div class="review-meta" id="review-meta">0 × 0 px</div>
+        </div>
+      </div>
+
+      <!-- Capture flash effect -->
+      <div class="capture-flash" id="capture-flash" aria-hidden="true"></div>
+    </main>
+
+    <!-- Bottom Controls Dock -->
+    <footer class="dock">
+      <!-- Live Camera Controls -->
+      <div class="controls-row" id="camera-controls">
+        <button type="button" class="side-action" id="btn-gallery" aria-label="Choose photo from gallery">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3"/>
+            <circle cx="8.5" cy="8.5" r="1.5"/>
+            <path d="m21 15-5-5L5 21"/>
+          </svg>
+          <span>Gallery</span>
+        </button>
+
+        <button type="button" class="shutter-btn" id="btn-shutter" aria-label="Capture photo">
+          <span class="shutter-ring"></span>
+          <span class="shutter-core"></span>
+        </button>
+
+        <button type="button" class="side-action side-action-muted" id="btn-skip" aria-label="Skip current step">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="5 4 15 12 5 20 5 4"/>
+            <line x1="19" y1="5" x2="19" y2="19"/>
+          </svg>
+          <span>Skip</span>
+        </button>
+      </div>
+
+      <!-- Review Mode Controls -->
+      <div class="controls-row review-controls" id="review-controls" hidden>
+        <button type="button" class="btn btn-retake" id="btn-retake">Retake</button>
+        <button type="button" class="btn btn-primary" id="btn-next">Next →</button>
+      </div>
+
+      <!-- 5-Slot Thumbnail Tray -->
+      <div class="thumb-tray" id="thumb-tray" aria-label="Captured photos"></div>
+
+      <!-- Save & Next Arrow Bar -->
+      <div class="save-bar">
+        <button type="button" class="btn-save" id="btn-save" disabled>
+          <span id="btn-save-label">Save &amp; Next Arrow</span>
+        </button>
+      </div>
+    </footer>
+
+    <!-- File Input Fallback (NO capture attribute so OS offers both Library and Camera) -->
+    <input id="file-input" type="file" accept="image/*" hidden>
+
+    <!-- Confirmation Sheet (Incomplete Save / Sign Out) -->
+    <div class="sheet-backdrop" id="confirm-backdrop" hidden>
+      <div class="confirm-sheet" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <h2 class="confirm-title" id="confirm-title">Save incomplete sample?</h2>
+        <p class="confirm-body" id="confirm-body">Some steps are missing. Save anyway?</p>
+        <div class="confirm-actions">
+          <button type="button" class="btn btn-secondary" id="btn-confirm-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-save">Save Anyway</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Confirmation Toast -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script src="./zip.js"></script>
+  <script src="./supabase-auth.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
