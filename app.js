@@ -6,10 +6,16 @@
 (function (root) {
   'use strict';
 
-  const MAX_LONG_EDGE = 1280;
-  const JPEG_QUALITY = 0.85;
+  const MAX_LONG_EDGE = 1600;
+  const JPEG_QUALITY = 0.90;
   const SCHEMA_VERSION = 2;
   const COUNTER_PREFIX = 'bk_capture_counter_';
+  const SHOP_STORAGE_KEY = 'bk_capture_shop_name_v1';
+  const CONDITIONS = [
+    { id: 'clean', label: 'Clean' },
+    { id: 'worn', label: 'Worn' },
+    { id: 'missing_point', label: 'No Point' }
+  ];
 
   const STEPS = [
     {
@@ -17,40 +23,40 @@
       stepLabel: '1. Sheet',
       trayLabel: 'Sheet',
       filename: 'sheet.jpg',
-      hint: 'Fill frame with spec sheet — cover customer name/phone.',
-      cutout: { aspectRatio: 0.72, maxWidthFrac: 0.80, maxHeightFrac: 0.74, radius: 14 }
+      hint: 'Cover customer name/phone with scale card — confirm arrow matches sheet.',
+      cutout: { aspectRatio: 0.72, maxWidthFrac: 0.80, maxHeightFrac: 0.76, radius: 14 }
     },
     {
       id: 'rear',
       stepLabel: '2. Rear',
       trayLabel: 'Rear',
       filename: 'rear.jpg',
-      hint: 'Single arrow — fill box with nock, wrap & vanes.',
-      cutout: { aspectRatio: 2.5, maxWidthFrac: 0.90, maxHeightFrac: 0.44, radius: 14 }
+      hint: 'Include nock, vanes, full wrap (to bare carbon) & right-side-up scale.',
+      cutout: { aspectRatio: 2.3, maxWidthFrac: 0.92, maxHeightFrac: 0.50, radius: 14 }
     },
     {
       id: 'shaft_a',
       stepLabel: '3. Shaft A',
       trayLabel: 'Shaft A',
       filename: 'shaft_a.jpg',
-      hint: 'Rotate shaft so brand/model text is flat — avoid glare.',
-      cutout: { aspectRatio: 4.4, maxWidthFrac: 0.92, maxHeightFrac: 0.28, radius: 12 }
+      hint: 'Center brand/model flat — angle away from overhead glare.',
+      cutout: { aspectRatio: 3.8, maxWidthFrac: 0.92, maxHeightFrac: 0.34, radius: 12 }
     },
     {
       id: 'shaft_b',
       stepLabel: '4. Shaft B',
       trayLabel: 'Shaft B',
       filename: 'shaft_b.jpg',
-      hint: 'Rotate shaft 120–180° to show spine & secondary text.',
-      cutout: { aspectRatio: 4.4, maxWidthFrac: 0.92, maxHeightFrac: 0.28, radius: 12 }
+      hint: 'Rotate so spine # (e.g. 300) is centered face-up — keep off edges.',
+      cutout: { aspectRatio: 3.8, maxWidthFrac: 0.92, maxHeightFrac: 0.34, radius: 12 }
     },
     {
       id: 'tip',
       stepLabel: '5. Tip',
       trayLabel: 'Tip',
       filename: 'tip.jpg',
-      hint: 'Capture collar, insert/outsert & point closely.',
-      cutout: { aspectRatio: 2.2, maxWidthFrac: 0.84, maxHeightFrac: 0.44, radius: 14 }
+      hint: 'Include shaft seam, collar/outsert, installed point & right-side-up scale.',
+      cutout: { aspectRatio: 2.1, maxWidthFrac: 0.86, maxHeightFrac: 0.48, radius: 14 }
     }
   ];
 
@@ -179,12 +185,16 @@
     sampleId: document.getElementById('sample-id'),
     progressPill: document.getElementById('progress-pill'),
     stepper: document.getElementById('stepper'),
+    btnShopTag: document.getElementById('btn-shop-tag'),
+    btnConditionPill: document.getElementById('btn-condition-pill'),
+    btnScalePill: document.getElementById('btn-scale-pill'),
     stage: document.getElementById('stage'),
     video: document.getElementById('camera-video'),
     overlaySvg: document.getElementById('overlay-svg'),
     hintBar: document.getElementById('hint-bar'),
     hintStepTag: document.getElementById('hint-step-tag'),
     hintText: document.getElementById('hint-text'),
+    btnZoomPill: document.getElementById('btn-zoom-pill'),
     cameraFallback: document.getElementById('camera-fallback'),
     fallbackTitle: document.getElementById('fallback-title'),
     fallbackDetail: document.getElementById('fallback-detail'),
@@ -210,6 +220,10 @@
     confirmBody: document.getElementById('confirm-body'),
     btnConfirmCancel: document.getElementById('btn-confirm-cancel'),
     btnConfirmSave: document.getElementById('btn-confirm-save'),
+    shopModal: document.getElementById('shop-modal'),
+    shopForm: document.getElementById('shop-form'),
+    shopNameInput: document.getElementById('shop-name-input'),
+    btnShopCancel: document.getElementById('btn-shop-cancel'),
     toast: document.getElementById('toast')
   };
 
@@ -221,10 +235,15 @@
   let mode = 'camera'; // 'camera' | 'review'
   let stream = null;
   let cameraRequestSeq = 0;
+  let cameraZoomSteps = [];
+  let cameraZoomIndex = 0;
   let overlaySyncRaf = 0;
   let overlaySyncTimer = null;
   let isSaving = false;
   let toastTimer = null;
+  let sessionShopName = readStoredShopName();
+  let arrowConditionIdx = 0;
+  let arrowHasScale = true;
   let slots = createEmptySlots();
 
   function createEmptySlots() {
@@ -234,9 +253,71 @@
       url: null,
       width: 0,
       height: 0,
+      cameraWidth: 0,
+      cameraHeight: 0,
       source: null, // 'camera' | 'gallery'
       capturedAt: null
     }));
+  }
+
+  function readStoredShopName() {
+    try {
+      return String(localStorage.getItem(SHOP_STORAGE_KEY) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function writeStoredShopName(name) {
+    try {
+      const clean = String(name || '').trim();
+      if (clean) localStorage.setItem(SHOP_STORAGE_KEY, clean);
+      else localStorage.removeItem(SHOP_STORAGE_KEY);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  function renderMetaStrip() {
+    if (!el.btnShopTag || !el.btnConditionPill || !el.btnScalePill) return;
+    const effectiveShop = sessionShopName.trim() || (authState && authState.access && authState.access.shopName) || '';
+    el.btnShopTag.textContent = effectiveShop ? `Shop: ${effectiveShop}` : 'Shop: Set…';
+    el.btnShopTag.classList.toggle('is-on', Boolean(effectiveShop));
+
+    const cond = CONDITIONS[arrowConditionIdx] || CONDITIONS[0];
+    el.btnConditionPill.textContent = cond.label;
+    el.btnConditionPill.classList.toggle('is-warn', cond.id !== 'clean');
+
+    el.btnScalePill.textContent = arrowHasScale ? 'Scale ✓' : 'No Scale';
+    el.btnScalePill.classList.toggle('is-on', arrowHasScale);
+    el.btnScalePill.classList.toggle('is-warn', !arrowHasScale);
+  }
+
+  function openShopModal() {
+    const effectiveShop = sessionShopName.trim() || (authState && authState.access && authState.access.shopName) || '';
+    el.shopNameInput.value = effectiveShop;
+    el.shopModal.hidden = false;
+    setTimeout(() => {
+      try {
+        el.shopNameInput.focus();
+        el.shopNameInput.select();
+      } catch {
+        // noop
+      }
+    }, 30);
+  }
+
+  function closeShopModal() {
+    el.shopModal.hidden = true;
+  }
+
+  function handleShopFormSubmit(event) {
+    event.preventDefault();
+    sessionShopName = String(el.shopNameInput.value || '').trim().slice(0, 64);
+    writeStoredShopName(sessionShopName);
+    closeShopModal();
+    renderMetaStrip();
+    showToast(sessionShopName ? `Session shop set: ${sessionShopName}` : 'Session shop cleared');
   }
 
   /* -------------------- Sample Counter & ID -------------------- */
@@ -287,8 +368,64 @@
   }
 
   /* -------------------- Camera Lifecycle -------------------- */
+  function resetZoomControls() {
+    cameraZoomSteps = [];
+    cameraZoomIndex = 0;
+    if (el.btnZoomPill) {
+      el.btnZoomPill.hidden = true;
+      el.btnZoomPill.textContent = '1×';
+    }
+  }
+
+  function setupZoomControls(mediaStream) {
+    resetZoomControls();
+    if (!mediaStream || !el.btnZoomPill) return;
+    try {
+      const track = mediaStream.getVideoTracks()[0];
+      const caps = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() : null;
+      if (!caps || !caps.zoom || !Number.isFinite(caps.zoom.max)) return;
+      const minZ = Number.isFinite(caps.zoom.min) ? caps.zoom.min : 1;
+      const maxZ = caps.zoom.max;
+      if (maxZ <= Math.max(1, minZ)) return;
+
+      const presets = [1, 1.5, 2]
+        .filter((z) => z >= minZ && z <= maxZ)
+        .map((z) => Number(z.toFixed(1)));
+      if (!presets.length) {
+        presets.push(Number(Math.max(1, minZ).toFixed(1)));
+      }
+      if (presets.length === 1 && maxZ >= presets[0] + 0.3) {
+        presets.push(Number(Math.min(maxZ, 2).toFixed(1)));
+      }
+      if (presets.length < 2) return;
+
+      cameraZoomSteps = presets;
+      cameraZoomIndex = 0;
+      el.btnZoomPill.textContent = `${cameraZoomSteps[0]}×`;
+      el.btnZoomPill.hidden = false;
+    } catch {
+      resetZoomControls();
+    }
+  }
+
+  async function handleZoomCycle() {
+    if (!stream || cameraZoomSteps.length < 2) return;
+    const track = stream.getVideoTracks()[0];
+    if (!track || typeof track.applyConstraints !== 'function') return;
+    const nextIdx = (cameraZoomIndex + 1) % cameraZoomSteps.length;
+    const nextZoom = cameraZoomSteps[nextIdx];
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: nextZoom }] });
+      cameraZoomIndex = nextIdx;
+      el.btnZoomPill.textContent = `${nextZoom}×`;
+    } catch {
+      showToast('Zoom not supported on this lens', true, 1800);
+    }
+  }
+
   function stopCamera() {
     cameraRequestSeq += 1;
+    resetZoomControls();
     if (stream) {
       stream.getTracks().forEach((track) => {
         try { track.stop(); } catch { /* noop */ }
@@ -415,8 +552,12 @@
       user: result.user,
       access: result.access
     };
+    if (!sessionShopName && result.access && result.access.shopName) {
+      sessionShopName = result.access.shopName.trim();
+    }
     el.roleBadge.textContent = window.BKAuth.formatRoleBadge(result.access.role);
     updateOfflineBadge();
+    renderMetaStrip();
     showScreen('app');
     switchView('capture');
   }
@@ -458,7 +599,10 @@
     currentIndex = 0;
     mode = 'camera';
     activeView = 'capture';
+    arrowConditionIdx = 0;
+    arrowHasScale = true;
     authState = null;
+    closeShopModal();
     closeConfirmDialog();
     el.tabCapture.classList.add('is-active');
     el.tabCapture.setAttribute('aria-selected', 'true');
@@ -504,6 +648,8 @@
     stopCamera();
     const requestId = ++cameraRequestSeq;
     const constraintsList = [
+      { video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false },
+      { video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false },
       { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
       { video: { facingMode: 'environment' }, audio: false },
       { video: true, audio: false }
@@ -547,6 +693,7 @@
     } catch {
       // Autoplay policies may resolve on first user gesture
     }
+    setupZoomControls(stream);
     hideCameraFallback();
   }
 
@@ -693,7 +840,7 @@
     }
   }
 
-  function setCapturedSlot(index, blob, width, height, source) {
+  function setCapturedSlot(index, blob, width, height, source, cameraWidth = 0, cameraHeight = 0) {
     const slot = slots[index];
     revokeSlotUrl(slot);
     slot.status = 'captured';
@@ -701,6 +848,8 @@
     slot.url = URL.createObjectURL(blob);
     slot.width = width;
     slot.height = height;
+    slot.cameraWidth = cameraWidth;
+    slot.cameraHeight = cameraHeight;
     slot.source = source;
     slot.capturedAt = new Date().toISOString();
   }
@@ -746,7 +895,15 @@
     triggerFlash();
     try {
       const blob = await canvasToJpegBlob(canvas);
-      setCapturedSlot(currentIndex, blob, crop.outW, crop.outH, 'camera');
+      setCapturedSlot(
+        currentIndex,
+        blob,
+        crop.outW,
+        crop.outH,
+        'camera',
+        el.video.videoWidth,
+        el.video.videoHeight
+      );
       mode = 'review';
       renderUI();
     } catch {
@@ -985,14 +1142,23 @@
     el.cameraControls.hidden = showingReview;
     el.reviewControls.hidden = !showingReview;
     el.overlaySvg.style.visibility = showingReview ? 'hidden' : 'visible';
+    if (el.btnZoomPill) {
+      el.btnZoomPill.hidden = showingReview || cameraZoomSteps.length < 2;
+    }
 
     if (showingReview) {
+      const isLowRes = Math.max(slot.width, slot.height) < 700;
       el.reviewImg.src = slot.url;
-      el.reviewMeta.textContent = `${slot.width} × ${slot.height} px`;
+      el.reviewMeta.textContent = isLowRes
+        ? `${slot.width} × ${slot.height} px · Low res`
+        : `${slot.width} × ${slot.height} px`;
+      el.reviewMeta.classList.toggle('is-low-res', isLowRes);
     } else {
+      el.reviewMeta.classList.remove('is-low-res');
       renderOverlay();
     }
 
+    renderMetaStrip();
     renderStepper();
     renderThumbTray();
     renderSaveButton(stats);
@@ -1000,19 +1166,23 @@
 
   /* -------------------- Packaging & Upload Adapter -------------------- */
   function buildManifest(sampleId, capturedAt) {
-    return {
+    const effectiveShop = sessionShopName.trim() || (authState && authState.access && authState.access.shopName) || '';
+    const cond = CONDITIONS[arrowConditionIdx] || CONDITIONS[0];
+    const manifest = {
       schemaVersion: SCHEMA_VERSION,
       sampleId,
       capturedAt,
       uploadedBy: authState ? {
         userId: authState.user.id,
         role: authState.access.role,
-        shopName: authState.access.shopName || ''
+        shopName: effectiveShop
       } : null,
+      condition: cond.id,
+      hasScale: arrowHasScale,
       zones: STEPS.map((step, idx) => {
         const slot = slots[idx];
         if (slot.status === 'captured' && slot.blob) {
-          return {
+          const zone = {
             step: step.id,
             filename: step.filename,
             status: 'captured',
@@ -1022,6 +1192,10 @@
             source: slot.source,
             capturedAt: slot.capturedAt
           };
+          if (slot.source === 'camera' && slot.cameraWidth && slot.cameraHeight) {
+            zone.sourceFrame = `${slot.cameraWidth}x${slot.cameraHeight}`;
+          }
+          return zone;
         }
         return {
           step: step.id,
@@ -1030,6 +1204,10 @@
         };
       })
     };
+    if (effectiveShop) {
+      manifest.shopName = effectiveShop;
+    }
+    return manifest;
   }
 
   function triggerBlobDownload(blob, filename) {
@@ -1076,6 +1254,8 @@
     slots = createEmptySlots();
     currentIndex = 0;
     mode = 'camera';
+    arrowConditionIdx = 0;
+    arrowHasScale = true;
     incrementDailyCounter();
     renderUI();
     if (!stream) startCamera();
@@ -1162,6 +1342,23 @@
     el.btnSave.addEventListener('click', handleSaveClick);
     el.fileInput.addEventListener('change', handleFileSelected);
 
+    el.btnShopTag.addEventListener('click', openShopModal);
+    el.btnConditionPill.addEventListener('click', () => {
+      arrowConditionIdx = (arrowConditionIdx + 1) % CONDITIONS.length;
+      renderMetaStrip();
+    });
+    el.btnScalePill.addEventListener('click', () => {
+      arrowHasScale = !arrowHasScale;
+      renderMetaStrip();
+    });
+    el.btnZoomPill.addEventListener('click', handleZoomCycle);
+
+    el.shopForm.addEventListener('submit', handleShopFormSubmit);
+    el.btnShopCancel.addEventListener('click', closeShopModal);
+    el.shopModal.addEventListener('click', (event) => {
+      if (event.target === el.shopModal) closeShopModal();
+    });
+
     el.btnConfirmCancel.addEventListener('click', closeConfirmDialog);
     el.confirmBackdrop.addEventListener('click', (event) => {
       if (event.target === el.confirmBackdrop) closeConfirmDialog();
@@ -1174,6 +1371,10 @@
 
     window.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
+      if (!el.shopModal.hidden) {
+        closeShopModal();
+        return;
+      }
       if (!el.confirmBackdrop.hidden) {
         closeConfirmDialog();
         return;

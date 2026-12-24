@@ -109,6 +109,13 @@
         <!-- 5-Step Horizontal Stepper -->
         <nav class="stepper" id="stepper" aria-label="Capture steps"></nav>
 
+        <!-- Session Shop & Per-Arrow Quick Metadata Strip -->
+        <div class="meta-strip" id="meta-strip" aria-label="Capture metadata">
+          <button type="button" class="meta-chip meta-chip-shop" id="btn-shop-tag" aria-label="Set session shop name">Shop: Set…</button>
+          <button type="button" class="meta-chip" id="btn-condition-pill" aria-label="Toggle arrow condition">Clean</button>
+          <button type="button" class="meta-chip is-on" id="btn-scale-pill" aria-label="Toggle calibration scale presence">Scale ✓</button>
+        </div>
+
         <!-- Main Camera / Review Stage -->
         <main class="stage" id="stage">
           <!-- Live video viewfinder -->
@@ -120,8 +127,11 @@
           <!-- Step Hint Pill -->
           <div class="hint-bar" id="hint-bar">
             <span class="hint-step-tag" id="hint-step-tag">1. Sheet</span>
-            <span class="hint-text" id="hint-text">Fill frame with spec sheet — cover customer name/phone.</span>
+            <span class="hint-text" id="hint-text">Cover customer name/phone with scale card — confirm arrow matches sheet.</span>
           </div>
+
+          <!-- Optional Hardware Zoom Pill (shown only when camera reports zoom capability) -->
+          <button type="button" class="zoom-pill" id="btn-zoom-pill" aria-label="Cycle camera zoom" hidden>1×</button>
 
           <!-- Camera unavailable fallback state -->
           <div class="camera-fallback" id="camera-fallback" hidden>
@@ -286,6 +296,21 @@
       </div>
 
       <div class="lightbox-meta" id="lightbox-meta"></div>
+    </div>
+
+    <!-- Session Shop Name Sheet -->
+    <div class="sheet-backdrop" id="shop-modal" hidden>
+      <div class="confirm-sheet" role="dialog" aria-modal="true" aria-labelledby="shop-modal-title">
+        <h2 class="confirm-title" id="shop-modal-title">Session Shop Name</h2>
+        <p class="confirm-body">Saved in manifest.json for every arrow until you change it.</p>
+        <form id="shop-form" class="shop-form">
+          <input class="shop-input" id="shop-name-input" type="text" maxlength="64" placeholder="e.g. Arizona Archery Club" autocomplete="organization">
+          <div class="confirm-actions">
+            <button type="button" class="btn btn-secondary" id="btn-shop-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btn-shop-save">Save</button>
+          </div>
+        </form>
+      </div>
     </div>
 
     <!-- Confirmation Sheet (Incomplete Save / Sign Out / Delete Sample) -->

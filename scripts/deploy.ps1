@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location $ProjectRoot
 try {
   Write-Host '1/4 Running JavaScript syntax checks...'
-  foreach ($js in 'supabase-auth.js', 'app.js', 'zip.js', 'sw.js') {
+  foreach ($js in 'supabase-auth.js', 'captures.js', 'app.js', 'zip.js', 'sw.js') {
     node --check $js
     if ($LASTEXITCODE -ne 0) {
       throw "Syntax check failed for $js"
@@ -22,6 +22,7 @@ try {
     'styles.css',
     'zip.js',
     'supabase-auth.js',
+    'captures.js',
     'app.js',
     'manifest.json',
     'sw.js',
