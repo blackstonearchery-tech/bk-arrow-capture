@@ -8,6 +8,7 @@
   const SUPABASE_URL = 'https://ayzcmhaailnetjnufcum.supabase.co';
   const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_KI0CVUKJVKix7fvbNhNXzg_xBwCnEeP';
   const SUPABASE_BUCKET = 'arrow-training-raw';
+  const SCAN_SPEC_ENDPOINT = 'https://staging--blackstone-kinetics.netlify.app/api/scan-spec';
   const ALLOWED_ROLES = ['owner', 'moderator', 'pro_shop'];
   const SESSION_STORAGE_KEY = 'bk_capture_session_v1';
   const EXPIRY_BUFFER_SECONDS = 90;
@@ -776,6 +777,7 @@
       const imageFiles = sortSampleFiles(files.filter((f) => f.isImage));
       const thumbnailFile = imageFiles[0] || null;
       const manifestFile = files.find((f) => f.name === 'manifest.json') || null;
+      const gtFile = files.find((f) => f.name === 'ground_truth.json') || null;
 
       let manifest = null;
       if (manifestFile) {
@@ -783,6 +785,15 @@
           manifest = await fetchStorageJson(manifestFile.path);
         } catch {
           manifest = null;
+        }
+      }
+
+      let groundTruth = null;
+      if (gtFile) {
+        try {
+          groundTruth = await fetchStorageJson(gtFile.path);
+        } catch {
+          groundTruth = null;
         }
       }
 
@@ -813,6 +824,8 @@
         photoCount: imageFiles.length,
         hasManifest: Boolean(manifestFile),
         manifest,
+        hasGroundTruth: Boolean(gtFile),
+        groundTruth,
         timestamp,
         totalBytes,
         thumbnailPath: thumbnailFile ? thumbnailFile.path : null,
@@ -854,10 +867,68 @@
     };
   }
 
+  async function saveSampleJson(userId, sampleId, filename, jsonObj) {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+    const cleanName = String(filename || '').trim();
+    if (!userId || !sampleId || !cleanName) {
+      throw createAuthError('INVALID_INPUT', 'Missing folder or filename.');
+    }
+    const objectPath = `${userId}/${sampleId}/${cleanName}`;
+    const payload = JSON.stringify(jsonObj, null, 2);
+    const { res } = await authRequest((session) =>
+      uploadSingleFile(session, objectPath, {
+        name: cleanName,
+        type: 'application/json',
+        data: payload
+      })
+    );
+    if (!res.ok) {
+      let detail = `Save failed for ${cleanName} (${res.status})`;
+      try {
+        const errJson = await res.json();
+        if (errJson && errJson.message) detail = errJson.message;
+      } catch {
+        // Keep status message
+      }
+      throw createAuthError('UPLOAD_FAILED', detail, res.status);
+    }
+    return { path: objectPath, bytes: new Blob([payload]).size };
+  }
+
+  async function callScanSpec(payload) {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+    const { res } = await authRequest((session) =>
+      safeFetch(SCAN_SPEC_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.accessToken}`
+        },
+        body: JSON.stringify(payload || {})
+      })
+    );
+    let body = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    if (!res.ok) {
+      const msg = (body && body.error) ? body.error : `AI scan failed (${res.status})`;
+      throw createAuthError('SCAN_FAILED', msg, res.status);
+    }
+    return body || {};
+  }
+
   const api = {
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY,
     SUPABASE_BUCKET,
+    SCAN_SPEC_ENDPOINT,
     ALLOWED_ROLES,
     STEP_FILE_ORDER,
     encodeObjectPath,
@@ -873,6 +944,8 @@
     getValidSession,
     signOut,
     uploadSampleFiles,
+    saveSampleJson,
+    callScanSpec,
     listStoragePrefix,
     createSignedUrls,
     fetchStorageBlob,

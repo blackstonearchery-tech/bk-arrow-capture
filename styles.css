@@ -331,6 +331,9 @@ button:focus-visible {
 }
 
 .brand-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 0.94rem;
   font-weight: 700;
   letter-spacing: 0.01em;
@@ -339,6 +342,29 @@ button:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.build-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 0.56rem;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--brand-green);
+  letter-spacing: 0.03em;
+}
+
+.gate-build {
+  margin: -6px 0 0;
+  text-align: center;
+  font-size: 0.66rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
 }
 
 .brand-sample-id {
@@ -764,6 +790,144 @@ button:focus-visible {
 .shop-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(57, 255, 20, 0.2);
+}
+
+/* Optional Arrow Details Sheet & Ground Truth Validation Form */
+.details-sheet {
+  max-height: 85dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.capture-card-gt {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(13, 17, 23, 0.88);
+  border: 1px solid rgba(57, 255, 20, 0.7);
+  color: var(--accent);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.gt-section {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gt-status-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  border: 1px solid rgba(210, 153, 34, 0.45);
+  color: #E3B341;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.gt-status-pill.is-valid {
+  background: var(--accent-dim);
+  border-color: rgba(57, 255, 20, 0.55);
+  color: var(--accent);
+}
+
+.gt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gt-actions .btn {
+  flex: 1 1 130px;
+}
+
+.gt-ai-banner {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid rgba(57, 255, 20, 0.35);
+  color: #D2FCD0;
+  font-size: 0.74rem;
+  line-height: 1.38;
+}
+
+.gt-ai-banner.is-warn {
+  background: var(--warn-bg);
+  border-color: rgba(210, 153, 34, 0.45);
+  color: #E3B341;
+}
+
+.gt-ai-banner[hidden] {
+  display: none;
+}
+
+.gt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.gt-field > span {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.gt-field input,
+.gt-field select,
+.gt-field textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  outline: none;
+}
+
+.gt-field textarea {
+  resize: vertical;
+  min-height: 52px;
+}
+
+.gt-field input:focus,
+.gt-field select:focus,
+.gt-field textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(57, 255, 20, 0.25);
 }
 
 /* Capture Flash */

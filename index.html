@@ -50,6 +50,7 @@
 
         <button type="submit" class="btn btn-primary btn-block" id="btn-signin">Sign In</button>
       </form>
+      <p class="gate-build" id="gate-build">Build v2.2 · b06</p>
     </div>
   </section>
 
@@ -76,7 +77,7 @@
       <div class="brand">
         <img class="brand-logo brand-logo-sm" src="./logo-mark.png" alt="BK Arrow Capture" width="34" height="34" decoding="async">
         <div class="brand-text">
-          <span class="brand-title">BK Arrow Capture</span>
+          <span class="brand-title">BK Arrow Capture <span class="build-badge" id="build-badge">v2.2 · b06</span></span>
           <span class="brand-sample-id" id="sample-id">SHOP-00000000-001</span>
         </div>
       </div>
@@ -114,6 +115,7 @@
           <button type="button" class="meta-chip meta-chip-shop" id="btn-shop-tag" aria-label="Set session shop name">Shop: Set…</button>
           <button type="button" class="meta-chip" id="btn-condition-pill" aria-label="Toggle arrow condition">Clean</button>
           <button type="button" class="meta-chip is-on" id="btn-scale-pill" aria-label="Toggle calibration scale presence">Scale ✓</button>
+          <button type="button" class="meta-chip" id="btn-details-pill" aria-label="Add optional arrow details">+ Details</button>
         </div>
 
         <!-- Main Camera / Review Stage -->
@@ -266,6 +268,56 @@
             <div class="modal-photos-grid" id="sample-modal-photos"></div>
           </div>
 
+          <div class="modal-section gt-section" id="sample-gt-section">
+            <div class="gt-header">
+              <h3 class="modal-section-title">Ground Truth &amp; AI Mapping</h3>
+              <span class="gt-status-pill" id="gt-status-pill">Unvalidated</span>
+            </div>
+
+            <div class="gt-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-gt-map-sheet">✨ Map from Sheet</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-gt-map-photos">✨ Map from Photos</button>
+            </div>
+
+            <div class="gt-ai-banner" id="gt-ai-banner" hidden></div>
+
+            <form class="gt-form" id="gt-form">
+              <div class="form-grid-2">
+                <label class="gt-field"><span>Shaft / Model</span><input id="gt-shaft" type="text" placeholder="Victory VAP TKO Elite"></label>
+                <label class="gt-field"><span>Spine</span><input id="gt-spine" type="text" placeholder="300"></label>
+                <label class="gt-field"><span>Cut Length (C2C)</span><input id="gt-cut" type="text" placeholder="28.0625 or 28 1/16"></label>
+                <label class="gt-field"><span>Total Weight (gr)</span><input id="gt-total-wt" type="text" inputmode="decimal" placeholder="492"></label>
+                <label class="gt-field"><span>Vane Model</span><input id="gt-vane" type="text" placeholder="DCA Mini Sabre"></label>
+                <label class="gt-field"><span>Vane Count</span>
+                  <select id="gt-vane-count">
+                    <option value="">—</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                  </select>
+                </label>
+                <label class="gt-field"><span>Helical / Offset</span>
+                  <select id="gt-helical">
+                    <option value="">—</option>
+                    <option value="Right">Right</option>
+                    <option value="Left">Left</option>
+                    <option value="Straight">Straight</option>
+                  </select>
+                </label>
+                <label class="gt-field"><span>Vane Colors</span><input id="gt-colors" type="text" placeholder="White"></label>
+                <label class="gt-field"><span>Wrap</span><input id="gt-wrap" type="text" placeholder='5.5" White'></label>
+                <label class="gt-field"><span>Nock</span><input id="gt-nock" type="text" placeholder="G-Nock (lighted)"></label>
+                <label class="gt-field"><span>Insert / Outsert</span><input id="gt-insert" type="text" placeholder="Shok TL Aluminum"></label>
+                <label class="gt-field"><span>Insert Wt (gr)</span><input id="gt-insert-gr" type="text" inputmode="decimal" placeholder="50"></label>
+                <label class="gt-field"><span>Collar</span><input id="gt-collar" type="text" placeholder="None"></label>
+                <label class="gt-field"><span>Collar Wt (gr)</span><input id="gt-collar-gr" type="text" inputmode="decimal" placeholder="0"></label>
+                <label class="gt-field"><span>Point / Broadhead</span><input id="gt-point" type="text" placeholder="Field Point"></label>
+                <label class="gt-field"><span>Point Wt (gr)</span><input id="gt-point-gr" type="text" inputmode="decimal" placeholder="125"></label>
+              </div>
+              <label class="gt-field"><span>Notes</span><textarea id="gt-notes" rows="2" placeholder="Verification notes, shop shorthand, condition…"></textarea></label>
+              <button type="submit" class="btn btn-primary btn-block" id="btn-gt-save">Save Validated Ground Truth</button>
+            </form>
+          </div>
+
           <details class="manifest-details" id="sample-manifest-details" hidden>
             <summary>manifest.json</summary>
             <pre class="manifest-pre" id="sample-manifest-pre"></pre>
@@ -308,6 +360,52 @@
           <div class="confirm-actions">
             <button type="button" class="btn btn-secondary" id="btn-shop-cancel">Cancel</button>
             <button type="submit" class="btn btn-primary" id="btn-shop-save">Save</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Optional Arrow Details Sheet (for arrows without build sheets) -->
+    <div class="sheet-backdrop" id="details-modal" hidden>
+      <div class="confirm-sheet details-sheet" role="dialog" aria-modal="true" aria-labelledby="details-modal-title">
+        <h2 class="confirm-title" id="details-modal-title">Optional Arrow Details</h2>
+        <p class="confirm-body">Use when an arrow has no build sheet. Saved into manifest.json and pre-fills Ground Truth.</p>
+        <form id="details-form" class="gt-form">
+          <label class="gt-field">
+            <span>Quick Note / Voice Dictation</span>
+            <textarea id="detail-quick-note" rows="2" placeholder="e.g. RIP TKO 300, 28.5 C2C, 3v Max Stealth RH, 50gr outsert, 125gr FP"></textarea>
+          </label>
+          <div class="form-grid-2">
+            <label class="gt-field"><span>Shaft &amp; Spine</span><input id="detail-shaft" type="text" placeholder="RIP TKO 300"></label>
+            <label class="gt-field"><span>Cut Length (C2C)</span><input id="detail-cut" type="text" placeholder="28.5"></label>
+            <label class="gt-field"><span>Vane Model</span><input id="detail-vane" type="text" placeholder="Max Stealth"></label>
+            <label class="gt-field"><span>Vane Count</span>
+              <select id="detail-vane-count">
+                <option value="">—</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </label>
+            <label class="gt-field"><span>Helical</span>
+              <select id="detail-helical">
+                <option value="">—</option>
+                <option value="Right">Right</option>
+                <option value="Left">Left</option>
+                <option value="Straight">Straight</option>
+              </select>
+            </label>
+            <label class="gt-field"><span>Vane Colors</span><input id="detail-colors" type="text" placeholder="Flo Green / White"></label>
+            <label class="gt-field"><span>Wrap</span><input id="detail-wrap" type="text" placeholder='4" White'></label>
+            <label class="gt-field"><span>Nock</span><input id="detail-nock" type="text" placeholder="IP4 / Lighted"></label>
+            <label class="gt-field"><span>Insert / Outsert</span><input id="detail-insert" type="text" placeholder="50gr Shok TL"></label>
+            <label class="gt-field"><span>Collar</span><input id="detail-collar" type="text" placeholder="10gr Steel"></label>
+            <label class="gt-field"><span>Point / Broadhead</span><input id="detail-point" type="text" placeholder="125gr FP"></label>
+            <label class="gt-field"><span>Total Wt (gr)</span><input id="detail-weight" type="text" inputmode="decimal" placeholder="465"></label>
+          </div>
+          <div class="confirm-actions">
+            <button type="button" class="btn btn-retake" id="btn-details-clear">Clear</button>
+            <button type="button" class="btn btn-secondary" id="btn-details-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btn-details-save">Save Details</button>
           </div>
         </form>
       </div>

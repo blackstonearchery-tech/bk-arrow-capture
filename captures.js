@@ -21,7 +21,88 @@
     { step: 'tip', label: 'Tip', filename: 'tip.jpg' }
   ];
 
-  const STANDARD_MANIFEST_KEYS = new Set(['schemaVersion', 'sampleId', 'capturedAt', 'uploadedBy', 'zones']);
+  const STANDARD_MANIFEST_KEYS = new Set(['schemaVersion', 'sampleId', 'capturedAt', 'uploadedBy', 'zones', 'manualDetails']);
+
+  function isKnownVal(v) {
+    if (v === null || v === undefined) return false;
+    const s = String(v).trim();
+    return Boolean(s && !/^(unknown|null|n\/a)$/i.test(s));
+  }
+
+  function mapSheetResponseToGtFields(resp, existing = {}) {
+    const a = resp && Array.isArray(resp.arrows) && resp.arrows.length > 0 ? resp.arrows[0] : null;
+    if (!a) return { ...existing };
+    const colors = [a.cockVaneColor, a.henVaneColor].filter(isKnownVal);
+    const uniqueColors = Array.from(new Set(colors)).join(' / ');
+    return {
+      shaft: isKnownVal(a.shaftModel) ? String(a.shaftModel) : (existing.shaft || ''),
+      spine: isKnownVal(a.spine) ? String(a.spine) : (existing.spine || ''),
+      cutLength: isKnownVal(a.cutLengthRaw) ? String(a.cutLengthRaw) : (a.cutLength != null ? String(a.cutLength) : (existing.cutLength || '')),
+      totalWeight: a.statedTotalWeight != null ? String(a.statedTotalWeight) : (existing.totalWeight || ''),
+      vane: isKnownVal(a.vaneModel) ? String(a.vaneModel) : (existing.vane || ''),
+      vaneCount: a.vaneCount === 3 || a.vaneCount === 4 ? String(a.vaneCount) : (existing.vaneCount || ''),
+      helical: ['Right', 'Left', 'Straight'].includes(a.vaneHelical) ? a.vaneHelical : (existing.helical || ''),
+      colors: uniqueColors || (existing.colors || ''),
+      wrap: isKnownVal(a.wrapModel) ? String(a.wrapModel) : (existing.wrap || ''),
+      nock: isKnownVal(a.nockModel) ? String(a.nockModel) : (existing.nock || ''),
+      insert: isKnownVal(a.insertModel) ? String(a.insertModel) : (existing.insert || ''),
+      insertGr: a.insertGrains != null ? String(a.insertGrains) : (existing.insertGr || ''),
+      collar: isKnownVal(a.collarModel) ? String(a.collarModel) : (existing.collar || ''),
+      collarGr: a.collarGrains != null ? String(a.collarGrains) : (existing.collarGr || ''),
+      point: isKnownVal(a.pointModel) ? String(a.pointModel) : (existing.point || ''),
+      pointGr: a.pointGrains != null ? String(a.pointGrains) : (existing.pointGr || ''),
+      notes: isKnownVal(a.notes) ? String(a.notes) : (existing.notes || '')
+    };
+  }
+
+  function map3ZoneResponseToGtFields(resp, existing = {}) {
+    const scan = resp && resp.scan ? resp.scan : null;
+    if (!scan) return { ...existing };
+    const sh = scan.shaft || {};
+    const fl = scan.fletching || {};
+    const nk = scan.nock || {};
+    const fe = scan.front_end || {};
+    const shaftName = [sh.brand, sh.model].filter(isKnownVal).join(' ').trim();
+    const vaneName = [fl.vane_brand, fl.vane_model].filter(isKnownVal).join(' ').trim();
+    const colors = Array.isArray(fl.colors) ? fl.colors.filter(isKnownVal).join(' / ') : '';
+    const helicalRaw = String(fl.configuration || '').toLowerCase();
+    const helical = helicalRaw.includes('right') ? 'Right' : helicalRaw.includes('left') ? 'Left' : helicalRaw.includes('straight') ? 'Straight' : '';
+    const nockDesc = [nk.lighted === true ? 'Lighted' : '', nk.color, nk.style].filter(isKnownVal).join(' ').trim();
+    const pointDesc = [fe.point_type, isKnownVal(fe.point_brand_guess) ? `(${fe.point_brand_guess}?)` : ''].filter(isKnownVal).join(' ').trim();
+    const wrapDesc = fl.has_wrap === true ? (isKnownVal(fl.wrap_color) ? String(fl.wrap_color) : 'Yes') : (fl.has_wrap === false ? 'None' : '');
+    return {
+      shaft: shaftName || (existing.shaft || ''),
+      spine: isKnownVal(sh.spine) ? String(sh.spine) : (existing.spine || ''),
+      cutLength: existing.cutLength || '',
+      totalWeight: existing.totalWeight || '',
+      vane: vaneName || (existing.vane || ''),
+      vaneCount: fl.vane_count === 3 || fl.vane_count === 4 ? String(fl.vane_count) : (existing.vaneCount || ''),
+      helical: helical || (existing.helical || ''),
+      colors: colors || (existing.colors || ''),
+      wrap: wrapDesc || (existing.wrap || ''),
+      nock: nockDesc || (existing.nock || ''),
+      insert: isKnownVal(fe.component_type) ? String(fe.component_type) : (existing.insert || ''),
+      insertGr: existing.insertGr || '',
+      collar: fe.collar_visible === false ? 'None' : (existing.collar || ''),
+      collarGr: existing.collarGr || '',
+      point: pointDesc || (existing.point || ''),
+      pointGr: existing.pointGr || '',
+      notes: isKnownVal(fe.notes) ? String(fe.notes) : (existing.notes || '')
+    };
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error('Could not read photo data.'));
+      reader.readAsDataURL(blob);
+    });
+  }
 
   function formatBytes(bytes) {
     const n = Number(bytes) || 0;
@@ -93,7 +174,9 @@
     shortId,
     stepLabelForFilename,
     findManifestZone,
-    extractExtraManifestFields
+    extractExtraManifestFields,
+    mapSheetResponseToGtFields,
+    map3ZoneResponseToGtFields
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -114,6 +197,9 @@
   let loading = false;
   let scope = 'self';
   let activeSample = null;
+  let lastAiResult = null;
+  let isMappingAi = false;
+  let isSavingGt = false;
   let isDownloading = false;
   let isDeleting = false;
   let signedUrlCache = new Map(); // sampleKey -> { urls: { [path]: url }, expiresAt: ms }
@@ -140,6 +226,29 @@
       modalPhotos: document.getElementById('sample-modal-photos'),
       manifestDetails: document.getElementById('sample-manifest-details'),
       manifestPre: document.getElementById('sample-manifest-pre'),
+      gtStatusPill: document.getElementById('gt-status-pill'),
+      btnGtMapSheet: document.getElementById('btn-gt-map-sheet'),
+      btnGtMapPhotos: document.getElementById('btn-gt-map-photos'),
+      gtAiBanner: document.getElementById('gt-ai-banner'),
+      gtForm: document.getElementById('gt-form'),
+      btnGtSave: document.getElementById('btn-gt-save'),
+      gtShaft: document.getElementById('gt-shaft'),
+      gtSpine: document.getElementById('gt-spine'),
+      gtCut: document.getElementById('gt-cut'),
+      gtTotalWt: document.getElementById('gt-total-wt'),
+      gtVane: document.getElementById('gt-vane'),
+      gtVaneCount: document.getElementById('gt-vane-count'),
+      gtHelical: document.getElementById('gt-helical'),
+      gtColors: document.getElementById('gt-colors'),
+      gtWrap: document.getElementById('gt-wrap'),
+      gtNock: document.getElementById('gt-nock'),
+      gtInsert: document.getElementById('gt-insert'),
+      gtInsertGr: document.getElementById('gt-insert-gr'),
+      gtCollar: document.getElementById('gt-collar'),
+      gtCollarGr: document.getElementById('gt-collar-gr'),
+      gtPoint: document.getElementById('gt-point'),
+      gtPointGr: document.getElementById('gt-point-gr'),
+      gtNotes: document.getElementById('gt-notes'),
       lightbox: document.getElementById('photo-lightbox'),
       lightboxCaption: document.getElementById('lightbox-caption'),
       lightboxOpenLink: document.getElementById('lightbox-open-link'),
@@ -308,6 +417,12 @@
       countBadge.className = 'capture-card-count';
       countBadge.textContent = `${sample.photoCount} photo${sample.photoCount === 1 ? '' : 's'}`;
       thumbWrap.appendChild(countBadge);
+      if (sample.hasGroundTruth) {
+        const gtBadge = document.createElement('span');
+        gtBadge.className = 'capture-card-gt';
+        gtBadge.textContent = 'GT ✓';
+        thumbWrap.appendChild(gtBadge);
+      }
       card.appendChild(thumbWrap);
 
       const body = document.createElement('div');
@@ -548,6 +663,276 @@
     el.modalPhotos.appendChild(frag);
   }
 
+  function readGtFormFields() {
+    return {
+      shaft: el.gtShaft.value.trim(),
+      spine: el.gtSpine.value.trim(),
+      cutLength: el.gtCut.value.trim(),
+      totalWeight: el.gtTotalWt.value.trim(),
+      vane: el.gtVane.value.trim(),
+      vaneCount: el.gtVaneCount.value.trim(),
+      helical: el.gtHelical.value.trim(),
+      colors: el.gtColors.value.trim(),
+      wrap: el.gtWrap.value.trim(),
+      nock: el.gtNock.value.trim(),
+      insert: el.gtInsert.value.trim(),
+      insertGr: el.gtInsertGr.value.trim(),
+      collar: el.gtCollar.value.trim(),
+      collarGr: el.gtCollarGr.value.trim(),
+      point: el.gtPoint.value.trim(),
+      pointGr: el.gtPointGr.value.trim(),
+      notes: el.gtNotes.value.trim()
+    };
+  }
+
+  function writeGtFormFields(f = {}) {
+    el.gtShaft.value = f.shaft || '';
+    el.gtSpine.value = f.spine || '';
+    el.gtCut.value = f.cutLength || '';
+    el.gtTotalWt.value = f.totalWeight || '';
+    el.gtVane.value = f.vane || '';
+    el.gtVaneCount.value = f.vaneCount || '';
+    el.gtHelical.value = f.helical || '';
+    el.gtColors.value = f.colors || '';
+    el.gtWrap.value = f.wrap || '';
+    el.gtNock.value = f.nock || '';
+    el.gtInsert.value = f.insert || '';
+    el.gtInsertGr.value = f.insertGr || '';
+    el.gtCollar.value = f.collar || '';
+    el.gtCollarGr.value = f.collarGr || '';
+    el.gtPoint.value = f.point || '';
+    el.gtPointGr.value = f.pointGr || '';
+    el.gtNotes.value = f.notes || '';
+  }
+
+  function showGtBanner(message, isWarn = false) {
+    if (!el.gtAiBanner) return;
+    el.gtAiBanner.textContent = message || '';
+    el.gtAiBanner.classList.toggle('is-warn', Boolean(isWarn));
+    el.gtAiBanner.hidden = !message;
+  }
+
+  function syncGtSectionForSample(sample) {
+    lastAiResult = null;
+    const isValid = Boolean(sample && sample.hasGroundTruth && sample.groundTruth);
+    el.gtStatusPill.textContent = isValid ? 'Validated ✓' : 'Unvalidated';
+    el.gtStatusPill.classList.toggle('is-valid', isValid);
+
+    const hasSheetFile = Boolean(sample.imageFiles && sample.imageFiles.some((f) => f.name === 'sheet.jpg'));
+    const hasZoneFile = Boolean(sample.imageFiles && sample.imageFiles.some((f) => ['rear.jpg', 'shaft_a.jpg', 'shaft_b.jpg', 'tip.jpg'].includes(f.name)));
+    el.btnGtMapSheet.hidden = !hasSheetFile;
+    el.btnGtMapPhotos.hidden = !hasZoneFile;
+    el.btnGtMapSheet.disabled = isMappingAi || isDeviceOffline();
+    el.btnGtMapPhotos.disabled = isMappingAi || isDeviceOffline();
+    el.btnGtSave.disabled = isSavingGt || isDeviceOffline();
+
+    const md = sample.manifest && sample.manifest.manualDetails ? sample.manifest.manualDetails : null;
+    if (isValid && sample.groundTruth.verified) {
+      writeGtFormFields(sample.groundTruth.verified);
+      showGtBanner(`Validated ${formatTimestamp(sample.groundTruth.validatedAt, true)} (${sample.groundTruth.source || 'manual'}).`);
+    } else if (md) {
+      writeGtFormFields({
+        shaft: md.shaft || '',
+        cutLength: md.cutLength || '',
+        totalWeight: md.totalWeight || '',
+        vane: md.vane || '',
+        vaneCount: md.vaneCount || '',
+        helical: md.helical || '',
+        colors: md.colors || '',
+        wrap: md.wrap || '',
+        nock: md.nock || '',
+        insert: md.insert || '',
+        collar: md.collar || '',
+        point: md.point || '',
+        notes: md.quickNote || ''
+      });
+      showGtBanner('Pre-filled from optional manual details captured on-site.');
+    } else {
+      writeGtFormFields({});
+      showGtBanner('');
+    }
+  }
+
+  async function handleMapFromSheet() {
+    if (!activeSample || isMappingAi) return;
+    if (isDeviceOffline()) {
+      if (deps && deps.showToast) deps.showToast('Offline — reconnect to run AI mapping', true);
+      return;
+    }
+    const sheetFile = (activeSample.imageFiles || []).find((f) => f.name === 'sheet.jpg');
+    if (!sheetFile) return;
+
+    const sample = activeSample;
+    isMappingAi = true;
+    el.btnGtMapSheet.disabled = true;
+    el.btnGtMapPhotos.disabled = true;
+    el.btnGtMapSheet.textContent = 'Mapping…';
+    showGtBanner('Running AI build-sheet OCR…');
+
+    try {
+      const blob = await window.BKAuth.fetchStorageBlob(sheetFile.path);
+      const imageBase64 = await blobToBase64(blob);
+      const hint = sample.manifest && sample.manifest.manualDetails && sample.manifest.manualDetails.quickNote
+        ? sample.manifest.manualDetails.quickNote
+        : '';
+      const resp = await window.BKAuth.callScanSpec({
+        mode: 'arrow',
+        imageBase64,
+        mimeType: 'image/jpeg',
+        hint
+      });
+      if (!activeSample || activeSample.key !== sample.key) return;
+      lastAiResult = { mode: 'arrow', model: resp.model || '', response: resp };
+      const mapped = mapSheetResponseToGtFields(resp, readGtFormFields());
+      writeGtFormFields(mapped);
+      const warns = Array.isArray(resp.warnings) && resp.warnings.length ? ` Warnings: ${resp.warnings.join(' · ')}` : '';
+      const conf = resp.confidence ? `Confidence: ${resp.confidence}.` : '';
+      const arrowCount = Array.isArray(resp.arrows) ? resp.arrows.length : 0;
+      if (arrowCount > 0) {
+        showGtBanner(`AI mapped build sheet (${resp.model || 'gemini'}). ${conf} Review fields below & tap Save.${warns}`);
+      } else {
+        showGtBanner(`AI did not detect structured arrow fields on sheet.${warns}`, true);
+      }
+    } catch (err) {
+      if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
+        closeSampleModal();
+        if (deps && deps.handleAuthError) await deps.handleAuthError(err);
+        return;
+      }
+      showGtBanner((err && err.message) ? err.message : 'AI sheet mapping failed.', true);
+    } finally {
+      isMappingAi = false;
+      el.btnGtMapSheet.textContent = '✨ Map from Sheet';
+      el.btnGtMapSheet.disabled = isDeviceOffline();
+      el.btnGtMapPhotos.disabled = isDeviceOffline();
+    }
+  }
+
+  async function handleMapFromPhotos() {
+    if (!activeSample || isMappingAi) return;
+    if (isDeviceOffline()) {
+      if (deps && deps.showToast) deps.showToast('Offline — reconnect to run AI mapping', true);
+      return;
+    }
+    const zoneMap = [
+      { filename: 'rear.jpg', zone: 'rear' },
+      { filename: 'shaft_a.jpg', zone: 'shaft_a' },
+      { filename: 'shaft_b.jpg', zone: 'shaft_b' },
+      { filename: 'tip.jpg', zone: 'front' }
+    ];
+    const available = zoneMap
+      .map((zm) => ({ zone: zm.zone, file: (activeSample.imageFiles || []).find((f) => f.name === zm.filename) }))
+      .filter((x) => Boolean(x.file));
+    if (!available.length) return;
+
+    const sample = activeSample;
+    isMappingAi = true;
+    el.btnGtMapSheet.disabled = true;
+    el.btnGtMapPhotos.disabled = true;
+    el.btnGtMapPhotos.textContent = 'Scanning…';
+    showGtBanner(`Scanning ${available.length} arrow photo${available.length === 1 ? '' : 's'}…`);
+
+    try {
+      const zones = [];
+      for (const item of available) {
+        const blob = await window.BKAuth.fetchStorageBlob(item.file.path);
+        const imageBase64 = await blobToBase64(blob);
+        zones.push({ zone: item.zone, mimeType: 'image/jpeg', imageBase64 });
+      }
+      const hint = sample.manifest && sample.manifest.manualDetails && sample.manifest.manualDetails.quickNote
+        ? sample.manifest.manualDetails.quickNote
+        : '';
+      const resp = await window.BKAuth.callScanSpec({
+        mode: 'arrow_3zone',
+        zones,
+        hint
+      });
+      if (!activeSample || activeSample.key !== sample.key) return;
+      lastAiResult = { mode: 'arrow_3zone', model: resp.model || '', response: resp };
+      const mapped = map3ZoneResponseToGtFields(resp, readGtFormFields());
+      writeGtFormFields(mapped);
+      const warns = Array.isArray(resp.warnings) && resp.warnings.length ? ` Warnings: ${resp.warnings.join(' · ')}` : '';
+      showGtBanner(`AI scanned ${zones.length} zone photo${zones.length === 1 ? '' : 's'} (${resp.model || 'gemini'}). Review & tap Save.${warns}`);
+    } catch (err) {
+      if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
+        closeSampleModal();
+        if (deps && deps.handleAuthError) await deps.handleAuthError(err);
+        return;
+      }
+      showGtBanner((err && err.message) ? err.message : 'AI photo scan failed.', true);
+    } finally {
+      isMappingAi = false;
+      el.btnGtMapPhotos.textContent = '✨ Map from Photos';
+      el.btnGtMapSheet.disabled = isDeviceOffline();
+      el.btnGtMapPhotos.disabled = isDeviceOffline();
+    }
+  }
+
+  async function handleGtSave(event) {
+    event.preventDefault();
+    if (!activeSample || isSavingGt) return;
+    if (isDeviceOffline()) {
+      if (deps && deps.showToast) deps.showToast('Offline — reconnect to save ground truth', true);
+      return;
+    }
+    const sample = activeSample;
+    const auth = deps && deps.getAuthState ? deps.getAuthState() : null;
+    const verified = readGtFormFields();
+    const gtPayload = {
+      schemaVersion: 1,
+      sampleId: sample.sampleId,
+      validatedAt: new Date().toISOString(),
+      validatedBy: auth && auth.user ? auth.user.id : null,
+      source: lastAiResult
+        ? lastAiResult.mode
+        : (sample.manifest && sample.manifest.groundTruthSource ? sample.manifest.groundTruthSource : 'manual'),
+      verified,
+      aiMapping: lastAiResult || (sample.groundTruth && sample.groundTruth.aiMapping ? sample.groundTruth.aiMapping : null)
+    };
+
+    isSavingGt = true;
+    el.btnGtSave.disabled = true;
+    el.btnGtSave.textContent = 'Saving…';
+
+    try {
+      const saved = await window.BKAuth.saveSampleJson(
+        sample.userId,
+        sample.sampleId,
+        'ground_truth.json',
+        gtPayload
+      );
+      sample.hasGroundTruth = true;
+      sample.groundTruth = gtPayload;
+      if (!sample.files.some((f) => f.name === 'ground_truth.json')) {
+        sample.files.push({
+          name: 'ground_truth.json',
+          path: saved.path,
+          size: saved.bytes || 0,
+          mimetype: 'application/json',
+          createdAt: gtPayload.validatedAt,
+          updatedAt: gtPayload.validatedAt,
+          isImage: false
+        });
+      }
+      el.gtStatusPill.textContent = 'Validated ✓';
+      el.gtStatusPill.classList.add('is-valid');
+      showGtBanner(`Validated ${formatTimestamp(gtPayload.validatedAt, true)} (${gtPayload.source}).`);
+      renderCards();
+      if (deps && deps.showToast) deps.showToast('Saved validated ground_truth.json');
+    } catch (err) {
+      if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
+        closeSampleModal();
+        if (deps && deps.handleAuthError) await deps.handleAuthError(err);
+        return;
+      }
+      showGtBanner((err && err.message) ? err.message : 'Could not save ground_truth.json.', true);
+    } finally {
+      isSavingGt = false;
+      el.btnGtSave.textContent = 'Save Validated Ground Truth';
+      el.btnGtSave.disabled = isDeviceOffline();
+    }
+  }
+
   async function openSampleModal(sample) {
     activeSample = sample;
     el.modalTitle.textContent = sample.sampleId;
@@ -587,6 +972,7 @@
     el.btnDownload.disabled = isDownloading || isDeviceOffline();
     el.btnDownload.textContent = 'Download .zip';
     el.btnDelete.disabled = isDeleting || isDeviceOffline();
+    syncGtSectionForSample(sample);
     el.modal.hidden = false;
 
     const cached = getCachedSignedUrls(sample.key);
@@ -773,6 +1159,9 @@
     });
     el.btnDownload.addEventListener('click', handleDownloadSample);
     el.btnDelete.addEventListener('click', handleDeleteSample);
+    el.btnGtMapSheet.addEventListener('click', handleMapFromSheet);
+    el.btnGtMapPhotos.addEventListener('click', handleMapFromPhotos);
+    el.gtForm.addEventListener('submit', handleGtSave);
 
     el.btnLightboxClose.addEventListener('click', closeLightbox);
     el.btnLightboxPrev.addEventListener('click', () => stepLightbox(-1));

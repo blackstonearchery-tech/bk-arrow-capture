@@ -6,6 +6,7 @@
 (function (root) {
   'use strict';
 
+  const APP_BUILD = 'v2.2 · b06';
   const MAX_LONG_EDGE = 1600;
   const JPEG_QUALITY = 0.90;
   const SCHEMA_VERSION = 2;
@@ -149,7 +150,7 @@
   }
 
   /* Export pure helpers for Node verification tests. */
-  const pureApi = { STEPS, MAX_LONG_EDGE, JPEG_QUALITY, getCutoutRect, computeCoverCrop, computeResizeDimensions };
+  const pureApi = { APP_BUILD, STEPS, MAX_LONG_EDGE, JPEG_QUALITY, getCutoutRect, computeCoverCrop, computeResizeDimensions };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = pureApi;
   }
@@ -188,6 +189,26 @@
     btnShopTag: document.getElementById('btn-shop-tag'),
     btnConditionPill: document.getElementById('btn-condition-pill'),
     btnScalePill: document.getElementById('btn-scale-pill'),
+    btnDetailsPill: document.getElementById('btn-details-pill'),
+    buildBadge: document.getElementById('build-badge'),
+    gateBuild: document.getElementById('gate-build'),
+    detailsModal: document.getElementById('details-modal'),
+    detailsForm: document.getElementById('details-form'),
+    btnDetailsClear: document.getElementById('btn-details-clear'),
+    btnDetailsCancel: document.getElementById('btn-details-cancel'),
+    detailQuickNote: document.getElementById('detail-quick-note'),
+    detailShaft: document.getElementById('detail-shaft'),
+    detailCut: document.getElementById('detail-cut'),
+    detailVane: document.getElementById('detail-vane'),
+    detailVaneCount: document.getElementById('detail-vane-count'),
+    detailHelical: document.getElementById('detail-helical'),
+    detailColors: document.getElementById('detail-colors'),
+    detailWrap: document.getElementById('detail-wrap'),
+    detailNock: document.getElementById('detail-nock'),
+    detailInsert: document.getElementById('detail-insert'),
+    detailCollar: document.getElementById('detail-collar'),
+    detailPoint: document.getElementById('detail-point'),
+    detailWeight: document.getElementById('detail-weight'),
     stage: document.getElementById('stage'),
     video: document.getElementById('camera-video'),
     overlaySvg: document.getElementById('overlay-svg'),
@@ -244,6 +265,7 @@
   let sessionShopName = readStoredShopName();
   let arrowConditionIdx = 0;
   let arrowHasScale = true;
+  let manualDetails = null;
   let slots = createEmptySlots();
 
   function createEmptySlots() {
@@ -291,6 +313,73 @@
     el.btnScalePill.textContent = arrowHasScale ? 'Scale ✓' : 'No Scale';
     el.btnScalePill.classList.toggle('is-on', arrowHasScale);
     el.btnScalePill.classList.toggle('is-warn', !arrowHasScale);
+
+    if (el.btnDetailsPill) {
+      const hasDetails = Boolean(manualDetails && Object.keys(manualDetails).length > 0);
+      el.btnDetailsPill.textContent = hasDetails ? 'Details ✓' : '+ Details';
+      el.btnDetailsPill.classList.toggle('is-on', hasDetails);
+    }
+  }
+
+  function populateDetailsForm() {
+    const d = manualDetails || {};
+    el.detailQuickNote.value = d.quickNote || '';
+    el.detailShaft.value = d.shaft || '';
+    el.detailCut.value = d.cutLength || '';
+    el.detailVane.value = d.vane || '';
+    el.detailVaneCount.value = d.vaneCount || '';
+    el.detailHelical.value = d.helical || '';
+    el.detailColors.value = d.colors || '';
+    el.detailWrap.value = d.wrap || '';
+    el.detailNock.value = d.nock || '';
+    el.detailInsert.value = d.insert || '';
+    el.detailCollar.value = d.collar || '';
+    el.detailPoint.value = d.point || '';
+    el.detailWeight.value = d.totalWeight || '';
+  }
+
+  function openDetailsModal() {
+    populateDetailsForm();
+    el.detailsModal.hidden = false;
+  }
+
+  function closeDetailsModal() {
+    el.detailsModal.hidden = true;
+  }
+
+  function handleDetailsFormSubmit(event) {
+    event.preventDefault();
+    const raw = {
+      quickNote: el.detailQuickNote.value.trim(),
+      shaft: el.detailShaft.value.trim(),
+      cutLength: el.detailCut.value.trim(),
+      vane: el.detailVane.value.trim(),
+      vaneCount: el.detailVaneCount.value.trim(),
+      helical: el.detailHelical.value.trim(),
+      colors: el.detailColors.value.trim(),
+      wrap: el.detailWrap.value.trim(),
+      nock: el.detailNock.value.trim(),
+      insert: el.detailInsert.value.trim(),
+      collar: el.detailCollar.value.trim(),
+      point: el.detailPoint.value.trim(),
+      totalWeight: el.detailWeight.value.trim()
+    };
+    const cleaned = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (v) cleaned[k] = v;
+    }
+    manualDetails = Object.keys(cleaned).length > 0 ? cleaned : null;
+    closeDetailsModal();
+    renderMetaStrip();
+    showToast(manualDetails ? 'Arrow details saved for this capture' : 'No arrow details entered');
+  }
+
+  function handleDetailsClear() {
+    manualDetails = null;
+    populateDetailsForm();
+    renderMetaStrip();
+    closeDetailsModal();
+    showToast('Arrow details cleared');
   }
 
   function openShopModal() {
@@ -601,7 +690,9 @@
     activeView = 'capture';
     arrowConditionIdx = 0;
     arrowHasScale = true;
+    manualDetails = null;
     authState = null;
+    closeDetailsModal();
     closeShopModal();
     closeConfirmDialog();
     el.tabCapture.classList.add('is-active');
@@ -991,6 +1082,7 @@
   }
 
   function handleSkip() {
+    const skippedIndex = currentIndex;
     const slot = slots[currentIndex];
     if (slot.status !== 'captured') {
       slot.status = 'skipped';
@@ -998,6 +1090,9 @@
     const nextIdx = findNextUnresolvedIndex(currentIndex);
     if (nextIdx !== -1) {
       goToStep(nextIdx);
+      if (skippedIndex === 0) {
+        showToast('Sheet skipped — tap + Details anytime to log arrow specs.', false, 3200);
+      }
     } else {
       renderUI();
       showToast('All steps reviewed — ready to save');
@@ -1168,9 +1263,19 @@
   function buildManifest(sampleId, capturedAt) {
     const effectiveShop = sessionShopName.trim() || (authState && authState.access && authState.access.shopName) || '';
     const cond = CONDITIONS[arrowConditionIdx] || CONDITIONS[0];
+    const hasSheet = slots[0].status === 'captured' && Boolean(slots[0].blob);
+    const hasManualDetails = Boolean(manualDetails && Object.keys(manualDetails).length > 0);
+    const groundTruthSource = hasSheet && hasManualDetails
+      ? 'sheet+manual'
+      : hasSheet
+        ? 'sheet'
+        : hasManualDetails
+          ? 'manual'
+          : 'photos_only';
     const manifest = {
       schemaVersion: SCHEMA_VERSION,
       sampleId,
+      appBuild: APP_BUILD,
       capturedAt,
       uploadedBy: authState ? {
         userId: authState.user.id,
@@ -1179,6 +1284,8 @@
       } : null,
       condition: cond.id,
       hasScale: arrowHasScale,
+      groundTruthSource,
+      hasManualDetails,
       zones: STEPS.map((step, idx) => {
         const slot = slots[idx];
         if (slot.status === 'captured' && slot.blob) {
@@ -1206,6 +1313,9 @@
     };
     if (effectiveShop) {
       manifest.shopName = effectiveShop;
+    }
+    if (hasManualDetails) {
+      manifest.manualDetails = manualDetails;
     }
     return manifest;
   }
@@ -1256,6 +1366,7 @@
     mode = 'camera';
     arrowConditionIdx = 0;
     arrowHasScale = true;
+    manualDetails = null;
     incrementDailyCounter();
     renderUI();
     if (!stream) startCamera();
@@ -1351,6 +1462,13 @@
       arrowHasScale = !arrowHasScale;
       renderMetaStrip();
     });
+    el.btnDetailsPill.addEventListener('click', openDetailsModal);
+    el.detailsForm.addEventListener('submit', handleDetailsFormSubmit);
+    el.btnDetailsClear.addEventListener('click', handleDetailsClear);
+    el.btnDetailsCancel.addEventListener('click', closeDetailsModal);
+    el.detailsModal.addEventListener('click', (event) => {
+      if (event.target === el.detailsModal) closeDetailsModal();
+    });
     el.btnZoomPill.addEventListener('click', handleZoomCycle);
 
     el.shopForm.addEventListener('submit', handleShopFormSubmit);
@@ -1371,6 +1489,10 @@
 
     window.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
+      if (!el.detailsModal.hidden) {
+        closeDetailsModal();
+        return;
+      }
       if (!el.shopModal.hidden) {
         closeShopModal();
         return;
@@ -1417,6 +1539,13 @@
 
   function registerServiceWorker() {
     if ('serviceWorker' in navigator) {
+      let hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController) {
+          showToast(`Updated to ${APP_BUILD}`, false, 3000);
+        }
+        hadController = true;
+      });
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js').catch(() => {
           // Non-fatal in non-HTTPS local previews
@@ -1426,6 +1555,8 @@
   }
 
   async function init() {
+    if (el.buildBadge) el.buildBadge.textContent = APP_BUILD;
+    if (el.gateBuild) el.gateBuild.textContent = `Build ${APP_BUILD}`;
     bindEvents();
     if (window.BKCaptures) {
       window.BKCaptures.init({
