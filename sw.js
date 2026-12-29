@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bk-arrow-capture-v7';
+const CACHE_NAME = 'bk-arrow-capture-v8';
 
 const APP_SHELL = [
   './',

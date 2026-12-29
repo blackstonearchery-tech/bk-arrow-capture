@@ -221,12 +221,14 @@
       btnBenchmarkClose: document.getElementById('btn-benchmark-close'),
       chkBenchmarkPush: document.getElementById('chk-benchmark-push'),
       btnBenchmarkRun: document.getElementById('btn-benchmark-run'),
+      btnBenchmarkFresh: document.getElementById('btn-benchmark-fresh'),
       btnBenchmarkLoadLast: document.getElementById('btn-benchmark-load-last'),
       btnBenchmarkCancel: document.getElementById('btn-benchmark-cancel'),
       btnBenchmarkDownload: document.getElementById('btn-benchmark-download'),
       benchmarkProgress: document.getElementById('benchmark-progress'),
       benchmarkProgressFill: document.getElementById('benchmark-progress-fill'),
       benchmarkProgressText: document.getElementById('benchmark-progress-text'),
+      benchmarkChecklist: document.getElementById('benchmark-checklist'),
       benchmarkResults: document.getElementById('benchmark-results'),
       offlineBanner: document.getElementById('captures-offline-banner'),
       state: document.getElementById('captures-state'),
@@ -1176,6 +1178,105 @@
     renderLightbox();
   }
 
+  const BENCHMARK_CHECKPOINT_KEY = 'bk_benchmark_checkpoint_v1';
+
+  function readBenchmarkCheckpoint() {
+    try {
+      const raw = localStorage.getItem(BENCHMARK_CHECKPOINT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.sampleResults)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeBenchmarkCheckpoint(cp) {
+    try {
+      if (!cp) localStorage.removeItem(BENCHMARK_CHECKPOINT_KEY);
+      else localStorage.setItem(BENCHMARK_CHECKPOINT_KEY, JSON.stringify(cp));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  async function resizeBlobToBase64(blob, maxEdge = 1024, quality = 0.82) {
+    let drawable = null;
+    try {
+      if (typeof createImageBitmap === 'function') {
+        try {
+          drawable = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+        } catch {
+          drawable = null;
+        }
+      }
+      if (!drawable) {
+        drawable = await new Promise((resolve, reject) => {
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            URL.revokeObjectURL(url);
+            resolve(img);
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error('Image decode failed'));
+          };
+          img.src = url;
+        });
+      }
+      const srcW = drawable.width || drawable.naturalWidth;
+      const srcH = drawable.height || drawable.naturalHeight;
+      const longEdge = Math.max(srcW, srcH);
+      const scale = longEdge > maxEdge ? maxEdge / longEdge : 1;
+      const outW = Math.max(1, Math.round(srcW * scale));
+      const outH = Math.max(1, Math.round(srcH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      canvas.getContext('2d').drawImage(drawable, 0, 0, outW, outH);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const idx = dataUrl.indexOf(',');
+      return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+    } catch {
+      return await blobToBase64(blob);
+    } finally {
+      if (drawable && typeof drawable.close === 'function') {
+        try { drawable.close(); } catch { /* noop */ }
+      }
+    }
+  }
+
+  function isRetryableError(err) {
+    if (!err) return false;
+    if (err.code === 'NETWORK') return true;
+    const s = Number(err.status);
+    return s === 502 || s === 503 || s === 504 || s === 524;
+  }
+
+  function renderBenchmarkChecklist(targets, statusMap) {
+    if (!el || !el.benchmarkChecklist) return;
+    el.benchmarkChecklist.textContent = '';
+    if (!Array.isArray(targets) || targets.length === 0) {
+      el.benchmarkChecklist.hidden = true;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const sample of targets) {
+      const st = (statusMap && statusMap[sample.sampleId]) || { state: 'pending' };
+      const pill = document.createElement('div');
+      pill.className = `bm-check-pill is-${st.state}`;
+      const icon = st.state === 'done' ? '✓' : st.state === 'running' ? '⏳' : st.state === 'failed' ? '✗' : '○';
+      const short = String(sample.sampleId || '').replace(/^SHOP-\d{8}-/, '#');
+      pill.textContent = `${icon} ${short}`;
+      pill.title = st.error ? `${sample.sampleId}: ${st.error}` : `${sample.sampleId} (${st.state})`;
+      frag.appendChild(pill);
+    }
+    el.benchmarkChecklist.appendChild(frag);
+    el.benchmarkChecklist.hidden = false;
+  }
+
   function getValidatedSamples() {
     return samples.filter((s) => s && s.hasGroundTruth && s.groundTruth && s.groundTruth.verified);
   }
@@ -1183,14 +1284,39 @@
   function updateBenchmarkSubtitle() {
     if (!el || !el.benchmarkSubtitle) return;
     const validated = getValidatedSamples();
-    el.benchmarkSubtitle.textContent = `${validated.length} validated sample${validated.length === 1 ? '' : 's'} ready`;
+    const cp = readBenchmarkCheckpoint();
+    const doneSet = new Set((cp && Array.isArray(cp.sampleResults) ? cp.sampleResults : []).map((r) => r.sampleId));
+    const remaining = validated.filter((s) => !doneSet.has(s.sampleId)).length;
+    const hasPartial = Boolean(cp && doneSet.size > 0 && remaining > 0);
+
+    el.benchmarkSubtitle.textContent = hasPartial
+      ? `${doneSet.size}/${validated.length} done · ${remaining} remaining (checkpoint saved)`
+      : `${validated.length} validated sample${validated.length === 1 ? '' : 's'} ready`;
+
+    el.btnBenchmarkRun.textContent = hasPartial ? `Resume / Retry Failed (${remaining} left)` : 'Run Benchmark';
     el.btnBenchmarkRun.disabled = benchmarkRunning || validated.length === 0 || isDeviceOffline();
+    if (el.btnBenchmarkFresh) {
+      el.btnBenchmarkFresh.hidden = !hasPartial || benchmarkRunning;
+      el.btnBenchmarkFresh.disabled = benchmarkRunning || isDeviceOffline();
+    }
     el.btnBenchmarkLoadLast.disabled = benchmarkRunning || isDeviceOffline();
   }
 
   function openBenchmarkModal() {
     if (!isAdminRole()) return;
     updateBenchmarkSubtitle();
+    const cp = readBenchmarkCheckpoint();
+    const validated = getValidatedSamples();
+    if (cp && Array.isArray(cp.sampleResults) && cp.sampleResults.length > 0) {
+      const statusMap = {};
+      cp.sampleResults.forEach((r) => { statusMap[r.sampleId] = { state: 'done' }; });
+      if (cp.failedMap && typeof cp.failedMap === 'object') {
+        Object.entries(cp.failedMap).forEach(([id, err]) => {
+          if (!statusMap[id]) statusMap[id] = { state: 'failed', error: String(err || '') };
+        });
+      }
+      renderBenchmarkChecklist(validated, statusMap);
+    }
     el.benchmarkModal.hidden = false;
   }
 
@@ -1394,7 +1520,7 @@
     }
   }
 
-  async function handleRunBenchmark() {
+  async function handleRunBenchmark(forceFresh = false) {
     if (benchmarkRunning || !isAdminRole() || !window.BKBenchmark) return;
     if (isDeviceOffline()) {
       if (deps && deps.showToast) deps.showToast('Offline — reconnect to run benchmark', true);
@@ -1407,14 +1533,40 @@
       return;
     }
 
+    if (forceFresh) {
+      writeBenchmarkCheckpoint(null);
+    }
+    const existingCp = forceFresh ? null : readBenchmarkCheckpoint();
+    const resultsById = new Map();
+    if (existingCp && Array.isArray(existingCp.sampleResults)) {
+      existingCp.sampleResults.forEach((r) => {
+        if (r && r.sampleId) resultsById.set(r.sampleId, r);
+      });
+    }
+    const failedMap = {};
+    const statusMap = {};
+    targets.forEach((t) => {
+      statusMap[t.sampleId] = resultsById.has(t.sampleId) ? { state: 'done' } : { state: 'pending' };
+    });
+
     benchmarkRunning = true;
     benchmarkCancelled = false;
     el.btnBenchmarkRun.disabled = true;
+    if (el.btnBenchmarkFresh) el.btnBenchmarkFresh.hidden = true;
     el.btnBenchmarkLoadLast.disabled = true;
     el.btnBenchmarkCancel.hidden = false;
     el.benchmarkProgress.hidden = false;
-    el.benchmarkProgressFill.style.width = '0%';
+    el.benchmarkProgressFill.style.width = `${Math.round((resultsById.size / targets.length) * 100)}%`;
     el.benchmarkProgressText.textContent = 'Loading master catalog…';
+    renderBenchmarkChecklist(targets, statusMap);
+
+    const persistCp = () => {
+      writeBenchmarkCheckpoint({
+        updatedAt: new Date().toISOString(),
+        sampleResults: Array.from(resultsById.values()),
+        failedMap
+      });
+    };
 
     try {
       const catalogPool = await window.BKAuth.fetchMasterCatalog();
@@ -1425,86 +1577,141 @@
         { filename: 'tip.jpg', zone: 'front' }
       ];
 
-      const sampleResults = [];
-      const allCandidateAliases = [];
-
+      let authError = null;
       for (let i = 0; i < targets.length; i++) {
         if (benchmarkCancelled) break;
         const sample = targets[i];
-        const pct = Math.round((i / targets.length) * 100);
-        el.benchmarkProgressFill.style.width = `${pct}%`;
-        el.benchmarkProgressText.textContent = `Scanning ${i + 1} / ${targets.length}: ${sample.sampleId}`;
+        if (resultsById.has(sample.sampleId)) continue;
+
+        statusMap[sample.sampleId] = { state: 'running' };
+        renderBenchmarkChecklist(targets, statusMap);
+        el.benchmarkProgressFill.style.width = `${Math.round((resultsById.size / targets.length) * 100)}%`;
+        el.benchmarkProgressText.textContent = `Scanning ${resultsById.size + 1} / ${targets.length}: ${sample.sampleId}`;
 
         // Strictly NEVER include sheet.jpg
         const available = zoneMap
           .map((zm) => ({ zone: zm.zone, file: (sample.imageFiles || []).find((f) => f.name === zm.filename) }))
           .filter((x) => Boolean(x.file));
-
-        if (!available.length) continue;
-
-        const zones = [];
-        for (const item of available) {
-          const blob = await window.BKAuth.fetchStorageBlob(item.file.path);
-          const imageBase64 = await blobToBase64(blob);
-          zones.push({ zone: item.zone, mimeType: 'image/jpeg', imageBase64 });
+        if (!available.length) {
+          statusMap[sample.sampleId] = { state: 'failed', error: 'No zone photos' };
+          failedMap[sample.sampleId] = 'No zone photos';
+          persistCp();
+          renderBenchmarkChecklist(targets, statusMap);
+          continue;
         }
 
-        const aiResp = await window.BKAuth.callScanSpec({
-          mode: 'arrow_3zone',
-          zones
-        });
+        let succeeded = false;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 2 && !succeeded && !benchmarkCancelled; attempt++) {
+          try {
+            if (attempt > 0) {
+              el.benchmarkProgressText.textContent = `Retrying ${sample.sampleId} (attempt 2/2)…`;
+              await new Promise((r) => setTimeout(r, 1500));
+            }
+            const zones = [];
+            for (const item of available) {
+              const blob = await window.BKAuth.fetchStorageBlob(item.file.path);
+              const imageBase64 = await resizeBlobToBase64(blob, 1024, 0.82);
+              zones.push({ zone: item.zone, mimeType: 'image/jpeg', imageBase64 });
+            }
+            const aiResp = await window.BKAuth.callScanSpec({
+              mode: 'arrow_3zone',
+              zones
+            });
+            const evalResult = window.BKBenchmark.evaluateSample(sample, aiResp, catalogPool);
+            resultsById.set(sample.sampleId, evalResult);
+            delete failedMap[sample.sampleId];
+            statusMap[sample.sampleId] = { state: 'done' };
+            succeeded = true;
+            persistCp();
+            renderBenchmarkChecklist(targets, statusMap);
+          } catch (err) {
+            if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
+              authError = err;
+              break;
+            }
+            lastErr = err;
+            if (attempt === 0 && isRetryableError(err)) continue;
+            break;
+          }
+        }
 
-        const evalResult = window.BKBenchmark.evaluateSample(sample, aiResp, catalogPool);
-        sampleResults.push(evalResult);
-        if (Array.isArray(evalResult.candidateAliases)) {
-          evalResult.candidateAliases.forEach((a) => allCandidateAliases.push(a));
+        if (authError) throw authError;
+        if (!succeeded && !benchmarkCancelled) {
+          const msg = (lastErr && lastErr.message) ? lastErr.message : 'Scan failed';
+          failedMap[sample.sampleId] = msg;
+          statusMap[sample.sampleId] = { state: 'failed', error: msg };
+          persistCp();
+          renderBenchmarkChecklist(targets, statusMap);
         }
       }
 
-      el.benchmarkProgressFill.style.width = '100%';
+      const sampleResults = targets
+        .map((t) => resultsById.get(t.sampleId))
+        .filter(Boolean);
+      const failedCount = targets.length - sampleResults.length;
       const summary = window.BKBenchmark.summarizeBenchmark(sampleResults);
 
-      let pushedCount = 0;
-      if (el.chkBenchmarkPush.checked && allCandidateAliases.length > 0 && !benchmarkCancelled) {
-        el.benchmarkProgressText.textContent = 'Pushing verified aliases to scan_learned_aliases…';
-        const existing = await window.BKAuth.fetchExistingGtCorrections();
-        const freshRows = window.BKBenchmark.filterNewCorrectionRows(allCandidateAliases, existing);
-        const auth = deps && deps.getAuthState ? deps.getAuthState() : null;
-        const userId = auth && auth.user ? auth.user.id : null;
-        if (userId && freshRows.length > 0) {
-          const insertRows = freshRows.map((r) => ({ ...r, user_id: userId }));
-          const res = await window.BKAuth.insertScanCorrections(insertRows);
-          pushedCount = res.inserted || 0;
+      const allCandidateAliases = [];
+      sampleResults.forEach((r) => {
+        if (Array.isArray(r.candidateAliases)) {
+          r.candidateAliases.forEach((a) => allCandidateAliases.push(a));
         }
-      }
+      });
 
       const auth = deps && deps.getAuthState ? deps.getAuthState() : null;
+      const userId = auth && auth.user ? auth.user.id : null;
       const appBuild = (window.BKCaptureCore && window.BKCaptureCore.APP_BUILD) || '';
-      const runPayload = {
-        run_by: auth && auth.user ? auth.user.id : null,
-        app_build: appBuild,
-        sample_count: sampleResults.length,
-        pushed_aliases_count: pushedCount,
-        summary,
-        results: sampleResults
-      };
 
-      if (!benchmarkCancelled && sampleResults.length > 0 && runPayload.run_by) {
-        el.benchmarkProgressText.textContent = 'Saving benchmark run to Supabase…';
-        const saved = await window.BKAuth.saveBenchmarkRun(runPayload);
-        renderBenchmarkResults(saved || runPayload);
+      if (failedCount === 0 && !benchmarkCancelled && sampleResults.length > 0) {
+        el.benchmarkProgressFill.style.width = '100%';
+        let pushedCount = 0;
+        if (el.chkBenchmarkPush.checked && allCandidateAliases.length > 0) {
+          el.benchmarkProgressText.textContent = 'Pushing verified aliases to scan_learned_aliases…';
+          const existing = await window.BKAuth.fetchExistingGtCorrections();
+          const freshRows = window.BKBenchmark.filterNewCorrectionRows(allCandidateAliases, existing);
+          if (userId && freshRows.length > 0) {
+            const insertRows = freshRows.map((r) => ({ ...r, user_id: userId }));
+            const res = await window.BKAuth.insertScanCorrections(insertRows);
+            pushedCount = res.inserted || 0;
+          }
+        }
+        const runPayload = {
+          run_by: userId,
+          app_build: appBuild,
+          sample_count: sampleResults.length,
+          pushed_aliases_count: pushedCount,
+          summary,
+          results: sampleResults
+        };
+        if (userId) {
+          el.benchmarkProgressText.textContent = 'Saving benchmark run to Supabase…';
+          const saved = await window.BKAuth.saveBenchmarkRun(runPayload);
+          renderBenchmarkResults(saved || runPayload);
+        } else {
+          renderBenchmarkResults(runPayload);
+        }
+        writeBenchmarkCheckpoint(null);
+        el.benchmarkProgressText.textContent = `Done — ${sampleResults.length}/${targets.length} scored · ${pushedCount} new verified alias${pushedCount === 1 ? '' : 'es'} pushed.`;
         if (deps && deps.showToast) {
           deps.showToast(`Benchmark complete: ${summary.overallAccuracyPct ?? '—'}% (${pushedCount} aliases pushed)`);
         }
       } else {
-        renderBenchmarkResults(runPayload);
-        if (benchmarkCancelled && deps && deps.showToast) {
-          deps.showToast('Benchmark stopped early', true);
+        el.benchmarkProgressFill.style.width = `${Math.round((sampleResults.length / targets.length) * 100)}%`;
+        renderBenchmarkResults({
+          app_build: appBuild,
+          sample_count: sampleResults.length,
+          pushed_aliases_count: 0,
+          summary,
+          results: sampleResults
+        });
+        el.benchmarkProgressText.textContent = benchmarkCancelled
+          ? `Paused — ${sampleResults.length}/${targets.length} saved locally. Tap Resume to finish.`
+          : `${sampleResults.length}/${targets.length} done · ${failedCount} failed. Tap Resume / Retry Failed.`;
+        if (deps && deps.showToast) {
+          deps.showToast(`${sampleResults.length}/${targets.length} done — progress saved`, true, 3200);
         }
       }
-      el.benchmarkProgressText.textContent = benchmarkCancelled
-        ? `Stopped after ${sampleResults.length} / ${targets.length} samples.`
-        : `Done — ${sampleResults.length} samples scored · ${pushedCount} new verified alias${pushedCount === 1 ? '' : 'es'} pushed.`;
     } catch (err) {
       if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
         closeBenchmarkModal();
@@ -1564,7 +1771,8 @@
         if (event.target === el.benchmarkModal) closeBenchmarkModal();
       });
     }
-    if (el.btnBenchmarkRun) el.btnBenchmarkRun.addEventListener('click', handleRunBenchmark);
+    if (el.btnBenchmarkRun) el.btnBenchmarkRun.addEventListener('click', () => handleRunBenchmark(false));
+    if (el.btnBenchmarkFresh) el.btnBenchmarkFresh.addEventListener('click', () => handleRunBenchmark(true));
     if (el.btnBenchmarkLoadLast) el.btnBenchmarkLoadLast.addEventListener('click', handleLoadLastBenchmark);
     if (el.btnBenchmarkCancel) {
       el.btnBenchmarkCancel.addEventListener('click', () => {

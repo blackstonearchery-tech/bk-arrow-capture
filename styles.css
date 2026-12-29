@@ -2548,3 +2548,47 @@ button:focus-visible {
   border-left: 3px solid #E3B341;
   background: rgba(210, 153, 34, 0.12);
 }
+
+.bm-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 5px;
+}
+
+.bm-check-grid[hidden] {
+  display: none;
+}
+
+.bm-check-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 0.67rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bm-check-pill.is-done {
+  border-color: rgba(57, 255, 20, 0.45);
+  background: var(--accent-dim);
+  color: var(--text);
+}
+
+.bm-check-pill.is-running {
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+
+.bm-check-pill.is-failed {
+  border-color: rgba(248, 81, 73, 0.55);
+  background: rgba(248, 81, 73, 0.12);
+  color: #ffa198;
+}

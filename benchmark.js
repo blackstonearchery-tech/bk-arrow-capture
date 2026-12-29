@@ -82,9 +82,48 @@
     const key = normalizeAliasKey(rawQuery);
     if (key.length < 3) return true;
     if (GENERIC_ALIAS_BLOCKLIST.has(key)) return true;
+    if (category === 'Wraps' && /^[a-z\s]+arrow wrap$/.test(key)) return true;
     if (category === 'Shafts' && !SPINE_RE.test(key) && SPINE_RE.test(String(targetName || ''))) {
       return true;
     }
+    return false;
+  }
+
+  const UNDERSPECIFIED_VANE_FAMILIES = new Set(['aae airazr', 'aae hybrid', 'aae max']);
+
+  function extractBrand(text) {
+    const brands = ['victory', 'easton', 'gold tip', 'black eagle', 'day six', 'carbon express', 'aae', 'bohning', 'dca', 'tac', 'q2i', 'nap', 'nockturnal', 'lumenok'];
+    const s = String(text || '').toLowerCase();
+    for (const b of brands) {
+      if (s.includes(b)) return b;
+    }
+    return '';
+  }
+
+  function isCrossBrandOrMisreadAlias(category, aiRawQuery, aiMatchedName, gtTargetName) {
+    const aiKey = normalizeAliasKey(aiRawQuery);
+    const gtLower = String(gtTargetName || '').trim().toLowerCase();
+    const matchedLower = String(aiMatchedName || '').trim().toLowerCase();
+    const aiBrand = extractBrand(aiRawQuery);
+    const gtBrand = extractBrand(gtTargetName);
+
+    // Block cross-brand aliases across Shafts, Vanes, Nocks
+    if (['Shafts', 'Vanes', 'Nocks'].includes(category) && aiBrand && gtBrand && aiBrand !== gtBrand) {
+      return true;
+    }
+
+    if (category === 'Vanes') {
+      // Block underspecified family names (e.g. "aae airazr" -> "AAE Airazr 23" or "AAE Hybrid 26")
+      if (UNDERSPECIFIED_VANE_FAMILIES.has(aiKey)) return true;
+      // Block visual misreads where AI matched a DIFFERENT canonical vane in catalog
+      if (matchedLower && gtLower && matchedLower !== gtLower) return true;
+    }
+
+    if (category === 'Shafts') {
+      // Block shaft aliases where AI explicitly named a different canonical model/spine
+      if (matchedLower && gtLower && matchedLower !== gtLower) return true;
+    }
+
     return false;
   }
 
@@ -101,8 +140,11 @@
     const candidates = (pool || []).filter((c) => c && c.category === category && !isNoneText(c.name));
     if (!candidates.length || !rawQuery || !rawQuery.trim()) return null;
 
-    const qLower = rawQuery.toLowerCase();
-    const qTokens = tokenize(rawQuery);
+    const effQuery = (category === 'Nocks' && /\bgt\b/i.test(rawQuery) && !/gold\s*tip/i.test(rawQuery))
+      ? `${rawQuery} Gold Tip`
+      : rawQuery;
+    const qLower = effQuery.toLowerCase();
+    const qTokens = tokenize(effQuery);
     const hintWeight = opts.hintWeight !== undefined && opts.hintWeight !== null ? Number(opts.hintWeight) : null;
     const hintSpine = opts.hintSpine ? String(opts.hintSpine) : null;
 
@@ -112,8 +154,17 @@
     candidates.forEach((cand) => {
       const nameLower = String(cand.name || '').toLowerCase();
       const brandLower = String(cand.brand || '').toLowerCase();
+      const brandTokenSet = new Set(tokenize(brandLower));
       const cTokens = tokenize(`${cand.brand || ''} ${cand.name || ''} ${cand.spec || ''}`);
       let score = 0;
+
+      // Hard reject wrong spine for Shafts
+      const candSpineMatch = category === 'Shafts' ? String(cand.spec || cand.name || '').match(SPINE_RE) : null;
+      const candSpine = candSpineMatch ? candSpineMatch[1] : null;
+      if (category === 'Shafts' && hintSpine && candSpine) {
+        if (candSpine !== hintSpine) return;
+        score += 42;
+      }
 
       if (nameLower && qLower.includes(nameLower)) score += 120;
       else if (nameLower && nameLower.includes(qLower.trim()) && qLower.trim().length >= 5) score += 75;
@@ -124,26 +175,26 @@
       }
 
       let matchedTokens = 0;
+      let nonBrandMatchedTokens = 0;
       const seenT = new Set();
       cTokens.forEach((ct) => {
         if (seenT.has(ct)) return;
         seenT.add(ct);
+        const isBrandOrSpine = brandTokenSet.has(ct) || SPINE_RE.test(ct);
         if (qTokens.includes(ct)) {
           score += ct.length >= 4 ? 22 : 14;
           matchedTokens++;
+          if (!isBrandOrSpine) nonBrandMatchedTokens++;
         } else if (ct.length >= 4 && qLower.includes(ct)) {
           score += 16;
           matchedTokens++;
+          if (!isBrandOrSpine) nonBrandMatchedTokens++;
         }
       });
 
-      if (category === 'Shafts') {
-        const candSpineMatch = String(cand.spec || cand.name || '').match(SPINE_RE);
-        const candSpine = candSpineMatch ? candSpineMatch[1] : null;
-        if (hintSpine && candSpine) {
-          if (candSpine === hintSpine) score += 42;
-          else score -= 35;
-        }
+      // For Shafts, require at least one non-brand, non-spine model token match
+      if (category === 'Shafts' && nonBrandMatchedTokens === 0 && (!nameLower || !qLower.includes(nameLower))) {
+        return;
       }
 
       if (hintWeight !== null && !Number.isNaN(hintWeight) && hintWeight > 0) {
@@ -219,9 +270,8 @@
   function classifyInsertType(text) {
     const s = String(text || '').toLowerCase();
     if (!s || isNoneText(s)) return '';
-    if (s.includes('half') && s.includes('out')) return 'half-out';
-    if (s.includes('outsert') || s.includes('shok')) return 'outsert';
-    if (s.includes('hit')) return 'hit';
+    if ((s.includes('half') && s.includes('out')) || s.includes('outsert') || s.includes('shok')) return 'outsert';
+    if (s.includes('hit') || s.includes('internal insert')) return 'hit';
     if (s.includes('insert')) return 'insert';
     return '';
   }
@@ -234,7 +284,7 @@
       if (s.includes('fixed') || /iron\s*will|montec|magnus|slick\s*trick/.test(s)) return 'fixed broadhead';
       return 'broadhead';
     }
-    if (s.includes('field') || s.includes('bullet') || s.includes('target') || /\bfp\b/.test(s) || s.includes('tip')) {
+    if (s.includes('field') || s.includes('bullet') || s.includes('target') || s.includes('glue') || /\bfp\b/.test(s) || s.includes('tip') || /\bpoint\b/.test(s)) {
       return 'field point';
     }
     return '';
@@ -301,6 +351,7 @@
       if (!aiRawQuery || !gtTargetName) return;
       const aiRawKey = normalizeAliasKey(aiRawQuery);
       if (isGenericOrAmbiguousAlias(category, aiRawKey, gtTargetName)) return;
+      if (isCrossBrandOrMisreadAlias(category, aiRawQuery, aiMatchedName, gtTargetName)) return;
       candidateAliases.push({
         sample_id: sample.sampleId,
         source: 'gt_benchmark',
@@ -728,6 +779,7 @@
     isBlank,
     normalizeAliasKey,
     isGenericOrAmbiguousAlias,
+    isCrossBrandOrMisreadAlias,
     tokenize,
     matchCatalogComponent,
     normalizeVaneColor,

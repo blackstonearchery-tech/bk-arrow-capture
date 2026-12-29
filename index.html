@@ -50,7 +50,7 @@
 
         <button type="submit" class="btn btn-primary btn-block" id="btn-signin">Sign In</button>
       </form>
-      <p class="gate-build" id="gate-build">Build v2.3 · b07</p>
+      <p class="gate-build" id="gate-build">Build v2.3 · b08</p>
     </div>
   </section>
 
@@ -77,7 +77,7 @@
       <div class="brand">
         <img class="brand-logo brand-logo-sm" src="./logo-mark.png" alt="BK Arrow Capture" width="34" height="34" decoding="async">
         <div class="brand-text">
-          <span class="brand-title">BK Arrow Capture <span class="build-badge" id="build-badge">v2.3 · b07</span></span>
+          <span class="brand-title">BK Arrow Capture <span class="build-badge" id="build-badge">v2.3 · b08</span></span>
           <span class="brand-sample-id" id="sample-id">SHOP-00000000-001</span>
         </div>
       </div>
@@ -357,6 +357,7 @@
 
           <div class="benchmark-actions">
             <button type="button" class="btn btn-primary" id="btn-benchmark-run">Run Benchmark</button>
+            <button type="button" class="btn btn-secondary" id="btn-benchmark-fresh" hidden>Start Fresh</button>
             <button type="button" class="btn btn-secondary" id="btn-benchmark-load-last">Last Run</button>
             <button type="button" class="btn btn-retake" id="btn-benchmark-cancel" hidden>Stop</button>
             <button type="button" class="btn btn-secondary" id="btn-benchmark-download" hidden>Download JSON</button>
@@ -368,6 +369,8 @@
             </div>
             <p class="benchmark-progress-text" id="benchmark-progress-text">Preparing…</p>
           </div>
+
+          <div class="bm-check-grid" id="benchmark-checklist" hidden></div>
 
           <div class="benchmark-results" id="benchmark-results" hidden></div>
         </div>

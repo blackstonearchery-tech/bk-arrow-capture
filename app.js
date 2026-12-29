@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  const APP_BUILD = 'v2.3 · b07';
+  const APP_BUILD = 'v2.3 · b08';
   const MAX_LONG_EDGE = 1600;
   const JPEG_QUALITY = 0.90;
   const SCHEMA_VERSION = 2;
