@@ -205,13 +205,29 @@
   let signedUrlCache = new Map(); // sampleKey -> { urls: { [path]: url }, expiresAt: ms }
   let lightboxPhotos = [];
   let lightboxIndex = 0;
+  let benchmarkRunning = false;
+  let benchmarkCancelled = false;
+  let lastBenchmarkData = null;
 
   function cacheElements() {
     el = {
       tabCount: document.getElementById('captures-tab-count'),
       scopePill: document.getElementById('captures-scope-pill'),
       summary: document.getElementById('captures-summary'),
+      btnOpenBenchmark: document.getElementById('btn-open-benchmark'),
       btnRefresh: document.getElementById('btn-captures-refresh'),
+      benchmarkModal: document.getElementById('benchmark-modal'),
+      benchmarkSubtitle: document.getElementById('benchmark-subtitle'),
+      btnBenchmarkClose: document.getElementById('btn-benchmark-close'),
+      chkBenchmarkPush: document.getElementById('chk-benchmark-push'),
+      btnBenchmarkRun: document.getElementById('btn-benchmark-run'),
+      btnBenchmarkLoadLast: document.getElementById('btn-benchmark-load-last'),
+      btnBenchmarkCancel: document.getElementById('btn-benchmark-cancel'),
+      btnBenchmarkDownload: document.getElementById('btn-benchmark-download'),
+      benchmarkProgress: document.getElementById('benchmark-progress'),
+      benchmarkProgressFill: document.getElementById('benchmark-progress-fill'),
+      benchmarkProgressText: document.getElementById('benchmark-progress-text'),
+      benchmarkResults: document.getElementById('benchmark-results'),
       offlineBanner: document.getElementById('captures-offline-banner'),
       state: document.getElementById('captures-state'),
       grid: document.getElementById('captures-grid'),
@@ -298,9 +314,18 @@
     return svg;
   }
 
+  function isAdminRole() {
+    const auth = deps && deps.getAuthState ? deps.getAuthState() : null;
+    const role = auth && auth.access && auth.access.role ? auth.access.role : '';
+    return role === 'owner' || role === 'moderator';
+  }
+
   function updateHeaderSummary() {
     if (!el) return;
     el.scopePill.textContent = scope === 'team' ? 'All Team' : 'My Uploads';
+    if (el.btnOpenBenchmark) {
+      el.btnOpenBenchmark.hidden = !isAdminRole();
+    }
     const count = samples.length;
     el.summary.textContent = `${count} sample${count === 1 ? '' : 's'}`;
     if (loaded && count > 0) {
@@ -1151,8 +1176,403 @@
     renderLightbox();
   }
 
+  function getValidatedSamples() {
+    return samples.filter((s) => s && s.hasGroundTruth && s.groundTruth && s.groundTruth.verified);
+  }
+
+  function updateBenchmarkSubtitle() {
+    if (!el || !el.benchmarkSubtitle) return;
+    const validated = getValidatedSamples();
+    el.benchmarkSubtitle.textContent = `${validated.length} validated sample${validated.length === 1 ? '' : 's'} ready`;
+    el.btnBenchmarkRun.disabled = benchmarkRunning || validated.length === 0 || isDeviceOffline();
+    el.btnBenchmarkLoadLast.disabled = benchmarkRunning || isDeviceOffline();
+  }
+
+  function openBenchmarkModal() {
+    if (!isAdminRole()) return;
+    updateBenchmarkSubtitle();
+    el.benchmarkModal.hidden = false;
+  }
+
+  function closeBenchmarkModal() {
+    if (benchmarkRunning) {
+      benchmarkCancelled = true;
+    }
+    el.benchmarkModal.hidden = true;
+  }
+
+  function renderBenchmarkResults(data) {
+    if (!el || !el.benchmarkResults) return;
+    el.benchmarkResults.textContent = '';
+    if (!data || !data.summary) {
+      el.benchmarkResults.hidden = true;
+      el.btnBenchmarkDownload.hidden = true;
+      return;
+    }
+
+    lastBenchmarkData = data;
+    el.btnBenchmarkDownload.hidden = false;
+    el.benchmarkResults.hidden = false;
+
+    const s = data.summary;
+    const pushedCount = Number(data.pushed_aliases_count ?? data.pushedAliasesCount ?? 0);
+
+    // 1. KPI Grid
+    const kpiGrid = document.createElement('div');
+    kpiGrid.className = 'bm-kpi-grid';
+    const addKpi = (label, val, sub, cls = '') => {
+      const card = document.createElement('div');
+      card.className = `bm-kpi-card${cls ? ' ' + cls : ''}`;
+      const l = document.createElement('span');
+      l.className = 'bm-kpi-label';
+      l.textContent = label;
+      const v = document.createElement('span');
+      v.className = 'bm-kpi-val';
+      v.textContent = val;
+      const sb = document.createElement('span');
+      sb.className = 'bm-kpi-sub';
+      sb.textContent = sub;
+      card.appendChild(l);
+      card.appendChild(v);
+      card.appendChild(sb);
+      kpiGrid.appendChild(card);
+    };
+
+    addKpi(
+      'Overall Accuracy',
+      s.overallAccuracyPct !== null && s.overallAccuracyPct !== undefined ? `${s.overallAccuracyPct}%` : '—',
+      `${s.totalPassed || 0}/${s.totalPresent || 0} present fields`,
+      'is-accent'
+    );
+    addKpi('Samples', String(s.sampleCount || 0), `${s.totalPartial || 0} partial · ${s.totalFailed || 0} fail`);
+    addKpi(
+      'Hallucinations',
+      String(s.totalHallucinated || 0),
+      `${s.totalNotPresent || 0} blank GT fields`,
+      (s.totalHallucinated || 0) > 0 ? 'is-warn' : ''
+    );
+    addKpi('Aliases Pushed', String(pushedCount), 'Verified GT → live DB');
+    el.benchmarkResults.appendChild(kpiGrid);
+
+    // 2. Per-Field Breakdown
+    if (s.perField && window.BKBenchmark) {
+      const sec = document.createElement('div');
+      sec.className = 'bm-section';
+      const title = document.createElement('h3');
+      title.className = 'bm-section-title';
+      title.textContent = 'Field Accuracy (Blank GT Excluded)';
+      sec.appendChild(title);
+
+      const grid = document.createElement('div');
+      grid.className = 'bm-field-grid';
+      for (const f of window.BKBenchmark.BENCH_FIELDS) {
+        const st = s.perField[f];
+        if (!st) continue;
+        const row = document.createElement('div');
+        row.className = 'bm-field-row';
+        const top = document.createElement('div');
+        top.className = 'bm-field-top';
+        const name = document.createElement('span');
+        name.className = 'bm-field-name';
+        name.textContent = st.label || f;
+        const pct = document.createElement('span');
+        pct.className = 'bm-field-pct';
+        if (st.accuracyPct === null || st.accuracyPct === undefined) {
+          pct.textContent = '—';
+          pct.classList.add('is-na');
+        } else {
+          pct.textContent = `${st.accuracyPct}%`;
+          if (st.accuracyPct < 50) pct.classList.add('is-low');
+          else if (st.accuracyPct < 80) pct.classList.add('is-mid');
+        }
+        top.appendChild(name);
+        top.appendChild(pct);
+
+        const sub = document.createElement('span');
+        sub.className = 'bm-field-sub';
+        const parts = [`${st.passed}/${st.present} pass`];
+        if (st.partial > 0) parts.push(`${st.partial} part`);
+        if (st.hallucinated > 0) parts.push(`${st.hallucinated} halluc.`);
+        sub.textContent = parts.join(' · ');
+
+        row.appendChild(top);
+        row.appendChild(sub);
+        grid.appendChild(row);
+      }
+      sec.appendChild(grid);
+      el.benchmarkResults.appendChild(sec);
+    }
+
+    // 3. Missing Catalog Parts
+    if (Array.isArray(s.missingCatalogParts) && s.missingCatalogParts.length > 0) {
+      const sec = document.createElement('div');
+      sec.className = 'bm-section';
+      const title = document.createElement('h3');
+      title.className = 'bm-section-title';
+      title.textContent = `Missing Catalog Parts (${s.missingCatalogParts.length})`;
+      sec.appendChild(title);
+
+      const ul = document.createElement('ul');
+      ul.className = 'bm-list';
+      for (const mp of s.missingCatalogParts) {
+        const li = document.createElement('li');
+        li.textContent = `[${mp.category}] ${mp.name} (${(mp.sampleIds || []).join(', ')})`;
+        ul.appendChild(li);
+      }
+      sec.appendChild(ul);
+      el.benchmarkResults.appendChild(sec);
+    }
+
+    // 4. Per-Arrow Cards
+    const sampleResults = Array.isArray(data.results) ? data.results : [];
+    if (sampleResults.length > 0 && window.BKBenchmark) {
+      const sec = document.createElement('div');
+      sec.className = 'bm-section';
+      const title = document.createElement('h3');
+      title.className = 'bm-section-title';
+      title.textContent = `Per-Arrow Results (${sampleResults.length})`;
+      sec.appendChild(title);
+
+      const list = document.createElement('div');
+      list.className = 'bm-sample-list';
+      for (const r of sampleResults) {
+        const details = document.createElement('details');
+        details.className = 'bm-sample-card';
+
+        let passN = 0;
+        let presN = 0;
+        let halN = 0;
+        for (const f of window.BKBenchmark.BENCH_FIELDS) {
+          const fr = r.fields && r.fields[f];
+          if (!fr) continue;
+          if (fr.status === 'not_present') {
+            if (fr.hallucinated) halN++;
+          } else {
+            presN++;
+            if (fr.status === 'pass') passN++;
+          }
+        }
+
+        const sum = document.createElement('summary');
+        const idSpan = document.createElement('span');
+        idSpan.textContent = r.sampleId;
+        const scoreSpan = document.createElement('span');
+        scoreSpan.textContent = `${passN}/${presN} pass${halN > 0 ? ` · ${halN} halluc.` : ''}`;
+        sum.appendChild(idSpan);
+        sum.appendChild(scoreSpan);
+        details.appendChild(sum);
+
+        const body = document.createElement('div');
+        body.className = 'bm-sample-body';
+        for (const f of window.BKBenchmark.BENCH_FIELDS) {
+          const fr = r.fields && r.fields[f];
+          if (!fr) continue;
+          if (fr.status === 'not_present' && !fr.hallucinated) continue;
+          const row = document.createElement('div');
+          row.className = 'bm-diff-row';
+          if (fr.status === 'not_present' && fr.hallucinated) row.classList.add('is-hallucinated');
+          else row.classList.add(`is-${fr.status}`);
+
+          const fName = document.createElement('strong');
+          fName.textContent = window.BKBenchmark.FIELD_LABELS[f] || f;
+          const gtEl = document.createElement('span');
+          gtEl.textContent = fr.status === 'not_present' ? 'GT: (blank)' : `GT: ${fr.gt}`;
+          const aiEl = document.createElement('span');
+          aiEl.textContent = fr.status === 'not_present'
+            ? `AI halluc.: ${fr.ai}`
+            : `AI: ${fr.ai || '—'}`;
+          row.appendChild(fName);
+          row.appendChild(gtEl);
+          row.appendChild(aiEl);
+          body.appendChild(row);
+        }
+        details.appendChild(body);
+        list.appendChild(details);
+      }
+      sec.appendChild(list);
+      el.benchmarkResults.appendChild(sec);
+    }
+  }
+
+  async function handleRunBenchmark() {
+    if (benchmarkRunning || !isAdminRole() || !window.BKBenchmark) return;
+    if (isDeviceOffline()) {
+      if (deps && deps.showToast) deps.showToast('Offline — reconnect to run benchmark', true);
+      return;
+    }
+
+    const targets = getValidatedSamples();
+    if (targets.length === 0) {
+      if (deps && deps.showToast) deps.showToast('No validated samples found', true);
+      return;
+    }
+
+    benchmarkRunning = true;
+    benchmarkCancelled = false;
+    el.btnBenchmarkRun.disabled = true;
+    el.btnBenchmarkLoadLast.disabled = true;
+    el.btnBenchmarkCancel.hidden = false;
+    el.benchmarkProgress.hidden = false;
+    el.benchmarkProgressFill.style.width = '0%';
+    el.benchmarkProgressText.textContent = 'Loading master catalog…';
+
+    try {
+      const catalogPool = await window.BKAuth.fetchMasterCatalog();
+      const zoneMap = [
+        { filename: 'rear.jpg', zone: 'rear' },
+        { filename: 'shaft_a.jpg', zone: 'shaft_a' },
+        { filename: 'shaft_b.jpg', zone: 'shaft_b' },
+        { filename: 'tip.jpg', zone: 'front' }
+      ];
+
+      const sampleResults = [];
+      const allCandidateAliases = [];
+
+      for (let i = 0; i < targets.length; i++) {
+        if (benchmarkCancelled) break;
+        const sample = targets[i];
+        const pct = Math.round((i / targets.length) * 100);
+        el.benchmarkProgressFill.style.width = `${pct}%`;
+        el.benchmarkProgressText.textContent = `Scanning ${i + 1} / ${targets.length}: ${sample.sampleId}`;
+
+        // Strictly NEVER include sheet.jpg
+        const available = zoneMap
+          .map((zm) => ({ zone: zm.zone, file: (sample.imageFiles || []).find((f) => f.name === zm.filename) }))
+          .filter((x) => Boolean(x.file));
+
+        if (!available.length) continue;
+
+        const zones = [];
+        for (const item of available) {
+          const blob = await window.BKAuth.fetchStorageBlob(item.file.path);
+          const imageBase64 = await blobToBase64(blob);
+          zones.push({ zone: item.zone, mimeType: 'image/jpeg', imageBase64 });
+        }
+
+        const aiResp = await window.BKAuth.callScanSpec({
+          mode: 'arrow_3zone',
+          zones
+        });
+
+        const evalResult = window.BKBenchmark.evaluateSample(sample, aiResp, catalogPool);
+        sampleResults.push(evalResult);
+        if (Array.isArray(evalResult.candidateAliases)) {
+          evalResult.candidateAliases.forEach((a) => allCandidateAliases.push(a));
+        }
+      }
+
+      el.benchmarkProgressFill.style.width = '100%';
+      const summary = window.BKBenchmark.summarizeBenchmark(sampleResults);
+
+      let pushedCount = 0;
+      if (el.chkBenchmarkPush.checked && allCandidateAliases.length > 0 && !benchmarkCancelled) {
+        el.benchmarkProgressText.textContent = 'Pushing verified aliases to scan_learned_aliases…';
+        const existing = await window.BKAuth.fetchExistingGtCorrections();
+        const freshRows = window.BKBenchmark.filterNewCorrectionRows(allCandidateAliases, existing);
+        const auth = deps && deps.getAuthState ? deps.getAuthState() : null;
+        const userId = auth && auth.user ? auth.user.id : null;
+        if (userId && freshRows.length > 0) {
+          const insertRows = freshRows.map((r) => ({ ...r, user_id: userId }));
+          const res = await window.BKAuth.insertScanCorrections(insertRows);
+          pushedCount = res.inserted || 0;
+        }
+      }
+
+      const auth = deps && deps.getAuthState ? deps.getAuthState() : null;
+      const appBuild = (window.BKCaptureCore && window.BKCaptureCore.APP_BUILD) || '';
+      const runPayload = {
+        run_by: auth && auth.user ? auth.user.id : null,
+        app_build: appBuild,
+        sample_count: sampleResults.length,
+        pushed_aliases_count: pushedCount,
+        summary,
+        results: sampleResults
+      };
+
+      if (!benchmarkCancelled && sampleResults.length > 0 && runPayload.run_by) {
+        el.benchmarkProgressText.textContent = 'Saving benchmark run to Supabase…';
+        const saved = await window.BKAuth.saveBenchmarkRun(runPayload);
+        renderBenchmarkResults(saved || runPayload);
+        if (deps && deps.showToast) {
+          deps.showToast(`Benchmark complete: ${summary.overallAccuracyPct ?? '—'}% (${pushedCount} aliases pushed)`);
+        }
+      } else {
+        renderBenchmarkResults(runPayload);
+        if (benchmarkCancelled && deps && deps.showToast) {
+          deps.showToast('Benchmark stopped early', true);
+        }
+      }
+      el.benchmarkProgressText.textContent = benchmarkCancelled
+        ? `Stopped after ${sampleResults.length} / ${targets.length} samples.`
+        : `Done — ${sampleResults.length} samples scored · ${pushedCount} new verified alias${pushedCount === 1 ? '' : 'es'} pushed.`;
+    } catch (err) {
+      if (err && (err.code === 'UNAUTHENTICATED' || err.code === 'FORBIDDEN')) {
+        closeBenchmarkModal();
+        if (deps && deps.handleAuthError) await deps.handleAuthError(err);
+        return;
+      }
+      el.benchmarkProgressText.textContent = (err && err.message) ? err.message : 'Benchmark failed.';
+      if (deps && deps.showToast) {
+        deps.showToast((err && err.message) ? err.message : 'Benchmark failed', true, 3600);
+      }
+    } finally {
+      benchmarkRunning = false;
+      benchmarkCancelled = false;
+      el.btnBenchmarkCancel.hidden = true;
+      updateBenchmarkSubtitle();
+    }
+  }
+
+  async function handleLoadLastBenchmark() {
+    if (benchmarkRunning || !isAdminRole()) return;
+    if (isDeviceOffline()) {
+      if (deps && deps.showToast) deps.showToast('Offline — reconnect to load last run', true);
+      return;
+    }
+    el.btnBenchmarkLoadLast.disabled = true;
+    el.benchmarkProgress.hidden = false;
+    el.benchmarkProgressFill.style.width = '100%';
+    el.benchmarkProgressText.textContent = 'Loading latest saved run…';
+    try {
+      const latest = await window.BKAuth.fetchLatestBenchmarkRun();
+      if (!latest) {
+        el.benchmarkProgressText.textContent = 'No saved benchmark runs yet.';
+        return;
+      }
+      renderBenchmarkResults(latest);
+      el.benchmarkProgressText.textContent = `Loaded run from ${formatTimestamp(latest.created_at, true)} (${latest.sample_count} samples).`;
+    } catch (err) {
+      el.benchmarkProgressText.textContent = (err && err.message) ? err.message : 'Could not load last run.';
+    } finally {
+      updateBenchmarkSubtitle();
+    }
+  }
+
+  function handleDownloadBenchmarkJson() {
+    if (!lastBenchmarkData) return;
+    const blob = new Blob([JSON.stringify(lastBenchmarkData, null, 2)], { type: 'application/json' });
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(blob, `bk-benchmark-${stamp}.json`);
+  }
+
   function bindEvents() {
     el.btnRefresh.addEventListener('click', () => loadSamples());
+    if (el.btnOpenBenchmark) el.btnOpenBenchmark.addEventListener('click', openBenchmarkModal);
+    if (el.btnBenchmarkClose) el.btnBenchmarkClose.addEventListener('click', closeBenchmarkModal);
+    if (el.benchmarkModal) {
+      el.benchmarkModal.addEventListener('click', (event) => {
+        if (event.target === el.benchmarkModal) closeBenchmarkModal();
+      });
+    }
+    if (el.btnBenchmarkRun) el.btnBenchmarkRun.addEventListener('click', handleRunBenchmark);
+    if (el.btnBenchmarkLoadLast) el.btnBenchmarkLoadLast.addEventListener('click', handleLoadLastBenchmark);
+    if (el.btnBenchmarkCancel) {
+      el.btnBenchmarkCancel.addEventListener('click', () => {
+        benchmarkCancelled = true;
+        el.benchmarkProgressText.textContent = 'Stopping after current sample…';
+      });
+    }
+    if (el.btnBenchmarkDownload) el.btnBenchmarkDownload.addEventListener('click', handleDownloadBenchmarkJson);
     el.btnModalClose.addEventListener('click', closeSampleModal);
     el.modal.addEventListener('click', (event) => {
       if (event.target === el.modal) closeSampleModal();
@@ -1217,6 +1637,10 @@
     if (!el) return false;
     if (!el.lightbox.hidden) {
       closeLightbox();
+      return true;
+    }
+    if (el.benchmarkModal && !el.benchmarkModal.hidden) {
+      closeBenchmarkModal();
       return true;
     }
     if (!el.modal.hidden) {

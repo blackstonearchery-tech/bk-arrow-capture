@@ -50,7 +50,7 @@
 
         <button type="submit" class="btn btn-primary btn-block" id="btn-signin">Sign In</button>
       </form>
-      <p class="gate-build" id="gate-build">Build v2.2 · b06</p>
+      <p class="gate-build" id="gate-build">Build v2.3 · b07</p>
     </div>
   </section>
 
@@ -77,7 +77,7 @@
       <div class="brand">
         <img class="brand-logo brand-logo-sm" src="./logo-mark.png" alt="BK Arrow Capture" width="34" height="34" decoding="async">
         <div class="brand-text">
-          <span class="brand-title">BK Arrow Capture <span class="build-badge" id="build-badge">v2.2 · b06</span></span>
+          <span class="brand-title">BK Arrow Capture <span class="build-badge" id="build-badge">v2.3 · b07</span></span>
           <span class="brand-sample-id" id="sample-id">SHOP-00000000-001</span>
         </div>
       </div>
@@ -216,13 +216,16 @@
           <span class="captures-scope-pill" id="captures-scope-pill">My Uploads</span>
           <span class="captures-summary" id="captures-summary">0 samples</span>
         </div>
-        <button type="button" class="btn-refresh" id="btn-captures-refresh" aria-label="Refresh captures">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
-            <polyline points="21 3 21 9 15 9"/>
-          </svg>
-          <span>Refresh</span>
-        </button>
+        <div class="captures-toolbar-actions">
+          <button type="button" class="btn-benchmark" id="btn-open-benchmark" hidden>⚡ Benchmark &amp; Train</button>
+          <button type="button" class="btn-refresh" id="btn-captures-refresh" aria-label="Refresh captures">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <polyline points="21 3 21 9 15 9"/>
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       <div class="captures-offline-banner" id="captures-offline-banner" hidden>
@@ -322,6 +325,51 @@
             <summary>manifest.json</summary>
             <pre class="manifest-pre" id="sample-manifest-pre"></pre>
           </details>
+        </div>
+      </div>
+    </div>
+
+    <!-- Benchmark & Train Modal (Owner / Mod Only) -->
+    <div class="sample-modal-backdrop" id="benchmark-modal" hidden>
+      <div class="sample-modal-sheet benchmark-sheet" role="dialog" aria-modal="true" aria-labelledby="benchmark-modal-title">
+        <div class="sample-modal-header">
+          <div class="sample-modal-title-group">
+            <h2 class="sample-modal-title" id="benchmark-modal-title">⚡ Benchmark &amp; Train</h2>
+            <p class="sample-modal-subtitle" id="benchmark-subtitle">0 validated samples ready</p>
+          </div>
+          <button type="button" class="icon-btn" id="btn-benchmark-close" aria-label="Close benchmark">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="sample-modal-body benchmark-body">
+          <p class="benchmark-note">
+            Scans each validated arrow using only its 4 zone photos (never the build sheet). Blank ground-truth fields are treated as <strong>not present in photos</strong> and checked for AI hallucinations.
+          </p>
+
+          <label class="benchmark-toggle">
+            <input type="checkbox" id="chk-benchmark-push" checked>
+            <span>Push verified aliases to algorithm (<code>scan_learned_aliases</code>)</span>
+          </label>
+
+          <div class="benchmark-actions">
+            <button type="button" class="btn btn-primary" id="btn-benchmark-run">Run Benchmark</button>
+            <button type="button" class="btn btn-secondary" id="btn-benchmark-load-last">Last Run</button>
+            <button type="button" class="btn btn-retake" id="btn-benchmark-cancel" hidden>Stop</button>
+            <button type="button" class="btn btn-secondary" id="btn-benchmark-download" hidden>Download JSON</button>
+          </div>
+
+          <div class="benchmark-progress" id="benchmark-progress" hidden>
+            <div class="benchmark-progress-track">
+              <div class="benchmark-progress-fill" id="benchmark-progress-fill"></div>
+            </div>
+            <p class="benchmark-progress-text" id="benchmark-progress-text">Preparing…</p>
+          </div>
+
+          <div class="benchmark-results" id="benchmark-results" hidden></div>
         </div>
       </div>
     </div>
@@ -429,6 +477,7 @@
 
   <script src="./zip.js"></script>
   <script src="./supabase-auth.js"></script>
+  <script src="./benchmark.js"></script>
   <script src="./captures.js"></script>
   <script src="./app.js"></script>
 </body>

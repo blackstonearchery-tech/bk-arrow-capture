@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bk-arrow-capture-v6';
+const CACHE_NAME = 'bk-arrow-capture-v7';
 
 const APP_SHELL = [
   './',
@@ -6,6 +6,7 @@ const APP_SHELL = [
   './styles.css',
   './zip.js',
   './supabase-auth.js',
+  './benchmark.js',
   './captures.js',
   './app.js',
   './manifest.json',

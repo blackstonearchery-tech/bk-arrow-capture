@@ -924,6 +924,140 @@
     return body || {};
   }
 
+  async function fetchMasterCatalog() {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+    const { res } = await authRequest((session) =>
+      safeFetch(
+        `${SUPABASE_URL}/rest/v1/master_catalog?select=id,category,brand,name,weight,spec&limit=1000`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`,
+            Accept: 'application/json'
+          }
+        }
+      )
+    );
+    if (!res.ok) {
+      throw createAuthError('CATALOG_FAILED', `Could not load master catalog (${res.status})`, res.status);
+    }
+    const rows = await res.json();
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  async function fetchExistingGtCorrections() {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+    const { res } = await authRequest((session) =>
+      safeFetch(
+        `${SUPABASE_URL}/rest/v1/scan_corrections?source=eq.gt_benchmark&select=sample_id,category,ai_raw_key,user_selected_name&limit=2000`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`,
+            Accept: 'application/json'
+          }
+        }
+      )
+    );
+    if (!res.ok) {
+      throw createAuthError('CORRECTIONS_FAILED', `Could not load existing corrections (${res.status})`, res.status);
+    }
+    const rows = await res.json();
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  async function insertScanCorrections(rows) {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { inserted: 0 };
+    }
+    const { res } = await authRequest((session) =>
+      safeFetch(`${SUPABASE_URL}/rest/v1/scan_corrections`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${session.accessToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal'
+        },
+        body: JSON.stringify(rows)
+      })
+    );
+    if (!res.ok) {
+      let detail = `Could not push aliases (${res.status})`;
+      try {
+        const errJson = await res.json();
+        if (errJson && errJson.message) detail = errJson.message;
+      } catch {
+        // Keep status message
+      }
+      throw createAuthError('CORRECTIONS_INSERT_FAILED', detail, res.status);
+    }
+    return { inserted: rows.length };
+  }
+
+  async function saveBenchmarkRun(runPayload) {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+    const { res } = await authRequest((session) =>
+      safeFetch(`${SUPABASE_URL}/rest/v1/capture_benchmark_runs`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${session.accessToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation'
+        },
+        body: JSON.stringify(runPayload || {})
+      })
+    );
+    if (!res.ok) {
+      let detail = `Could not save benchmark run (${res.status})`;
+      try {
+        const errJson = await res.json();
+        if (errJson && errJson.message) detail = errJson.message;
+      } catch {
+        // Keep status message
+      }
+      throw createAuthError('BENCHMARK_SAVE_FAILED', detail, res.status);
+    }
+    const data = await res.json();
+    return Array.isArray(data) ? (data[0] || null) : data;
+  }
+
+  async function fetchLatestBenchmarkRun() {
+    if (isOffline()) {
+      throw createAuthError('OFFLINE', 'Device is offline.');
+    }
+    const { res } = await authRequest((session) =>
+      safeFetch(
+        `${SUPABASE_URL}/rest/v1/capture_benchmark_runs?order=created_at.desc&limit=1`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${session.accessToken}`,
+            Accept: 'application/json'
+          }
+        }
+      )
+    );
+    if (!res.ok) {
+      throw createAuthError('BENCHMARK_LOAD_FAILED', `Could not load benchmark run (${res.status})`, res.status);
+    }
+    const rows = await res.json();
+    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  }
+
   const api = {
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY,
@@ -946,6 +1080,11 @@
     uploadSampleFiles,
     saveSampleJson,
     callScanSpec,
+    fetchMasterCatalog,
+    fetchExistingGtCorrections,
+    insertScanCorrections,
+    saveBenchmarkRun,
+    fetchLatestBenchmarkRun,
     listStoragePrefix,
     createSignedUrls,
     fetchStorageBlob,
