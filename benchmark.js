@@ -130,6 +130,7 @@
   function tokenize(str) {
     return String(str || '')
       .toLowerCase()
+      .replace(/\bair\s*rzr\b/g, 'airazr')
       .replace(/["""'']/g, ' ')
       .replace(/[^a-z0-9./-]+/g, ' ')
       .split(/\s+/)
@@ -140,9 +141,12 @@
     const candidates = (pool || []).filter((c) => c && c.category === category && !isNoneText(c.name));
     if (!candidates.length || !rawQuery || !rawQuery.trim()) return null;
 
-    const effQuery = (category === 'Nocks' && /\bgt\b/i.test(rawQuery) && !/gold\s*tip/i.test(rawQuery))
+    let effQuery = (category === 'Nocks' && /\bgt\b/i.test(rawQuery) && !/gold\s*tip/i.test(rawQuery))
       ? `${rawQuery} Gold Tip`
       : rawQuery;
+    if (category === 'Vanes') {
+      effQuery = effQuery.replace(/\bair\s*rzr\b/gi, 'Airazr');
+    }
     const qLower = effQuery.toLowerCase();
     const qTokens = tokenize(effQuery);
     const hintWeight = opts.hintWeight !== undefined && opts.hintWeight !== null ? Number(opts.hintWeight) : null;

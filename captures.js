@@ -208,6 +208,44 @@
   let benchmarkRunning = false;
   let benchmarkCancelled = false;
   let lastBenchmarkData = null;
+  let wakeLockSentinel = null;
+  let wakeLockActive = false;
+
+  async function acquireWakeLock() {
+    if (typeof navigator === 'undefined' || !navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') {
+      wakeLockActive = false;
+      return false;
+    }
+    try {
+      if (wakeLockSentinel) return true;
+      const sentinel = await navigator.wakeLock.request('screen');
+      wakeLockSentinel = sentinel;
+      wakeLockActive = true;
+      sentinel.addEventListener('release', () => {
+        if (wakeLockSentinel === sentinel) {
+          wakeLockSentinel = null;
+          wakeLockActive = false;
+        }
+      });
+      return true;
+    } catch {
+      wakeLockActive = false;
+      return false;
+    }
+  }
+
+  async function releaseWakeLock() {
+    const s = wakeLockSentinel;
+    wakeLockSentinel = null;
+    wakeLockActive = false;
+    if (s && typeof s.release === 'function') {
+      try {
+        await s.release();
+      } catch {
+        // noop
+      }
+    }
+  }
 
   function cacheElements() {
     el = {
@@ -1551,6 +1589,7 @@
 
     benchmarkRunning = true;
     benchmarkCancelled = false;
+    await acquireWakeLock();
     el.btnBenchmarkRun.disabled = true;
     if (el.btnBenchmarkFresh) el.btnBenchmarkFresh.hidden = true;
     el.btnBenchmarkLoadLast.disabled = true;
@@ -1586,7 +1625,7 @@
         statusMap[sample.sampleId] = { state: 'running' };
         renderBenchmarkChecklist(targets, statusMap);
         el.benchmarkProgressFill.style.width = `${Math.round((resultsById.size / targets.length) * 100)}%`;
-        el.benchmarkProgressText.textContent = `Scanning ${resultsById.size + 1} / ${targets.length}: ${sample.sampleId}`;
+        el.benchmarkProgressText.textContent = `Scanning ${resultsById.size + 1} / ${targets.length}: ${sample.sampleId}${wakeLockActive ? ' · Screen awake' : ''}`;
 
         // Strictly NEVER include sheet.jpg
         const available = zoneMap
@@ -1723,6 +1762,7 @@
         deps.showToast((err && err.message) ? err.message : 'Benchmark failed', true, 3600);
       }
     } finally {
+      await releaseWakeLock();
       benchmarkRunning = false;
       benchmarkCancelled = false;
       el.btnBenchmarkCancel.hidden = true;
@@ -1796,6 +1836,11 @@
     el.btnLightboxNext.addEventListener('click', () => stepLightbox(1));
     el.lightbox.addEventListener('click', (event) => {
       if (event.target === el.lightbox) closeLightbox();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && benchmarkRunning) {
+        acquireWakeLock();
+      }
     });
   }
 
