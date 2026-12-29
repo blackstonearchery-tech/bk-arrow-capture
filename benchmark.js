@@ -314,6 +314,22 @@
     return false;
   }
 
+  function joinBrandModel(brand, model, extra = '') {
+    const b = isKnown(brand) ? String(brand).trim() : '';
+    const m = isKnown(model) ? String(model).trim() : '';
+    const e = isKnown(extra) ? String(extra).trim() : '';
+    const parts = [];
+    if (b && (!m || !m.toLowerCase().startsWith(b.toLowerCase() + ' ')) && b.toLowerCase() !== m.toLowerCase()) {
+      parts.push(b);
+    }
+    if (m) parts.push(m);
+    const joined = parts.join(' ');
+    if (e && !joined.toLowerCase().includes(e.toLowerCase())) {
+      return `${joined} ${e}`.trim();
+    }
+    return joined;
+  }
+
   function evaluateSample(sample, aiResponse, catalogPool = []) {
     const gt = (sample && sample.groundTruth && sample.groundTruth.verified) ? sample.groundTruth.verified : {};
     const scan = (aiResponse && aiResponse.scan) ? aiResponse.scan : {};
@@ -323,10 +339,10 @@
     const fe = scan.front_end || {};
     const pool = Array.isArray(catalogPool) ? catalogPool : [];
 
-    const aiShaftRaw = [sh.brand, sh.model, sh.spine].filter(isKnown).join(' ').trim();
-    const aiShaftBrandModel = [sh.brand, sh.model].filter(isKnown).join(' ').trim();
+    const aiShaftRaw = joinBrandModel(sh.brand, sh.model, sh.spine);
+    const aiShaftBrandModel = joinBrandModel(sh.brand, sh.model);
     const aiSpine = extractSpine(isKnown(sh.spine) ? sh.spine : aiShaftRaw);
-    const aiVaneRaw = [fl.vane_brand, fl.vane_model].filter(isKnown).join(' ').trim();
+    const aiVaneRaw = joinBrandModel(fl.vane_brand, fl.vane_model);
     const aiVaneCount = (fl.vane_count !== null && fl.vane_count !== undefined && Number.isFinite(Number(fl.vane_count)))
       ? Math.round(Number(fl.vane_count))
       : null;
@@ -664,6 +680,11 @@
       sampleId: sample.sampleId,
       model: (aiResponse && aiResponse.model) || '',
       warnings: Array.isArray(aiResponse && aiResponse.warnings) ? aiResponse.warnings : [],
+      geometryCheck: fl.geometry_check || null,
+      measuredVane: {
+        lengthIn: fl.measured_length_in ?? null,
+        heightIn: fl.measured_height_in ?? null
+      },
       fields,
       missingCatalogParts,
       candidateAliases
@@ -788,6 +809,7 @@
     matchCatalogComponent,
     normalizeVaneColor,
     normalizeHelical,
+    joinBrandModel,
     evaluateSample,
     summarizeBenchmark,
     filterNewCorrectionRows
